@@ -59,7 +59,7 @@ What this does *not* prove: that the model's reading of a genuine record is corr
 | model invents an ID or amount in prose | narrative rejected, template used |
 | prompt injection in a retrieved document | stripped at the MCP boundary, reported as `PROMPT_INJECTION_DETECTED` → audit hold |
 | investigator unreachable / times out | 2 attempts, `INVESTIGATION_FAILED` ledger entry; case stays `INVESTIGATING`; payment already held |
-| audit service down | decision still returned, `audit_unavailable` logged (alert on it) |
+| audit service down | `AUTO_APPROVE` is **not** returned: the gateway answers `503 AUDIT_PENDING` (retryable) and nothing is releasable. Holds/blocks are returned with `audit_status=PENDING`. A human disposition becomes `AUDIT_PENDING` (HTTP 202) and is not counted as complete. Everything queues in the outbox (§4c) and is reconciled when the ledger returns |
 | bank/registry verification API down | circuit breaker opens, +0.15 risk penalty, cached/fallback verification |
 | duplicate delivery of the same invoice | idempotent: same decision, same UUIDv5 key |
 | scoring model missing | scoring service fails its startup — no silent default model |
@@ -88,6 +88,15 @@ Tier 1 is the only place a payment policy is enforced. Every rule below is manda
 Fail-closed behaviour: if a rule raises, `RuleEngine` records its name in `Tier1Result.errors`, sets `incomplete=True` and adds a message. `route_for` (shared by online scoring, training/evaluation and replay) never returns `APPROVE` for an incomplete or blocked Tier 1; an incomplete result routes to `INVESTIGATE`, and `decide_action` turns it into `HOLD_PAYMENT`. Every result carries `policy_version` (pack id plus a hash of the rules and their parameters) so a changed control is visible in the audit trail. Changing a control means a reviewed code change; `GR_MIN_COVERAGE` and `DUAL_APPROVAL_LIMIT` are the only tunable parameters.
 
 Data note: `PurchaseOrder.second_approved_by` is a new optional field. Records ingested without it will fail `DUAL_APPROVAL_REQUIRED` above the limit, which is intended. The synthetic generator fills it deterministically (no RNG draws, so seeds keep their data).
+
+## 4c. Audit guarantees
+
+- **Atomic state + event.** The gateway (decision) and case service (disposition) write the audit event into an `audit_outbox` table in the *same database transaction* as the state change (`common/outbox.py`). A crash can neither lose the event nor leave it without its state.
+- **Acknowledgement before finality.** A decision is `audit_status=RECORDED` (and `payment_release_allowed=true` for an approval) only after the audit service returns the ledger block and the client has recomputed its hash and checked event type, record and event id. A case moves `PENDING_REVIEW → AUDIT_PENDING → DISPOSED` only on that verified acknowledgement; both flips happen in the transaction that marks the outbox row published.
+- **Exactly once in the chain.** Every event has a stable `event_id` (`DECISION:<idempotency key>`, `HUMAN_DISPOSITION:<case>`, or a generated id for dossier events) stored inside the hashed payload. The ledger returns the original block for a repeated `event_id`, including after a restart, so a crash between "ledger append" and "mark published" only causes a harmless re-publish.
+- **Never silently discarded.** Pending events retry with exponential back-off (1 s → 60 s) from a dispatcher that also runs once at start-up (crash recovery). Operators see them at `GET /v1/audit/outbox`, can reconcile with `POST /v1/audit/outbox/drain` (which also verifies the whole chain), and are alerted by the `p2p_audit_outbox_pending` / `p2p_audit_outbox_oldest_age_seconds` gauges, the `audit_outbox_stuck` log (older than `AUDIT_OUTBOX_ALERT_SEC`) and `/health` reporting `degraded`.
+- **Single writer preserved.** Only the audit service appends; callers only submit events.
+- **Production sink.** `ENV=staging|prod` refuses to start unless `AUDIT_SINK=gcs` with a bucket. Terraform `environment` (default `prod`) makes the plan fail unless `lock_audit_retention=true` and retention ≥ `min_audit_retention_days` (7 years). Note: the Terraform change has not been run through `terraform validate` here (no binary available); review the plan.
 
 ## 5. ML notes
 

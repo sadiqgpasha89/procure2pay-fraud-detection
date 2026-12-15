@@ -28,7 +28,20 @@ variable "audit_retention_days" {
 }
 variable "lock_audit_retention" {
   type    = bool
-  default = false # set true only after validation: a locked retention policy is irreversible
+  default = false # a locked retention policy is irreversible: lock it in the first real (staging/prod) apply, never in a throwaway dev project
+}
+variable "environment" {
+  type        = string
+  default     = "prod" # safe by default: anything that is not explicitly "dev" is held to the production audit controls
+  description = "dev | staging | prod. staging and prod require a locked WORM audit bucket with at least min_audit_retention_days of retention."
+  validation {
+    condition     = contains(["dev", "staging", "prod"], var.environment)
+    error_message = "environment must be one of dev, staging, prod."
+  }
+}
+variable "min_audit_retention_days" {
+  type    = number
+  default = 2555 # ~7 years (SOX 802)
 }
 
 provider "google" {
@@ -110,6 +123,17 @@ resource "google_storage_bucket" "audit" {
   retention_policy {
     retention_period = var.audit_retention_days * 86400
     is_locked        = var.lock_audit_retention
+  }
+  lifecycle {
+    # The forensic ledger is only WORM if the retention policy is locked. Fail the plan instead of deploying an erasable "immutable" ledger.
+    precondition {
+      condition     = var.environment == "dev" || var.lock_audit_retention
+      error_message = "environment=${var.environment} requires lock_audit_retention=true: an unlocked retention policy can be removed, so the audit ledger would not be WORM."
+    }
+    precondition {
+      condition     = var.environment == "dev" || var.audit_retention_days >= var.min_audit_retention_days
+      error_message = "environment=${var.environment} requires audit_retention_days >= min_audit_retention_days (${var.min_audit_retention_days})."
+    }
   }
 }
 resource "google_storage_bucket_iam_member" "audit_writer" {
@@ -230,6 +254,10 @@ resource "google_cloud_run_v2_service" "svc" {
       env {
         name  = "GEMINI_MODEL"
         value = var.gemini_model
+      }
+      env {
+        name  = "ENV"
+        value = var.environment
       }
       env {
         name  = "AUDIT_SINK"

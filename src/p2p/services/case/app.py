@@ -1,7 +1,9 @@
 """case-service — human-in-the-loop queue, dispositions, and the business/agent KPIs of spec §7.
 
 SQLAlchemy 2.0 ORM: SQLite for the MVP, Cloud SQL (PostgreSQL) in production via `CASE_DB_URL`-style DSN swap.
-Every disposition is written to the audit ledger (SOX): who decided, against which recommendation, why.
+Every disposition is written to the audit ledger (SOX): who decided, against which recommendation, why. A disposition is only *complete* once the
+ledger has acknowledged it: the decision and its audit event are committed together (transactional outbox); the case sits in AUDIT_PENDING
+(HTTP 202, retryable) until the dispatcher gets a verified acknowledgement, then flips to DISPOSED.
 """
 from __future__ import annotations
 
@@ -9,26 +11,26 @@ import os
 import statistics
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
-import httpx
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
-from sqlalchemy import JSON, DateTime, Float, String, create_engine, select
+from sqlalchemy import JSON, DateTime, Float, String, create_engine, select, update
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from p2p.common.config import get_settings
 from p2p.common.models import CaseDossier, CaseStatus, Disposition, ScoringResult
 from p2p.common.ops import BearerAuthMiddleware, configure_logging, http_client, metrics_endpoint
+from p2p.common.outbox import AuditOutbox, OutboxDispatcher
 
 INVESTIGATOR_HOURS_PER_FALSE_POSITIVE = 0.75
 BLENDED_HOURLY_RATE = 85.0
 
 
 def now() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 class Base(DeclarativeBase):
@@ -79,7 +81,20 @@ async def lifespan(app: FastAPI):
     s.DATA_DIR.mkdir(parents=True, exist_ok=True)
     app.state.engine = create_engine(os.getenv("CASE_DB_URL", s.case_db_url), connect_args={"check_same_thread": False} if "sqlite" in s.case_db_url else {})
     Base.metadata.create_all(app.state.engine)
+    app.state.outbox = AuditOutbox(app.state.engine, "case")
+    app.state.client = http_client()
+    app.state.dispatcher = OutboxDispatcher(app.state.outbox, lambda: get_settings().AUDIT_URL, lambda: app.state.client, on_published=_on_published,
+                                            interval=s.AUDIT_OUTBOX_INTERVAL_SEC, stuck_after_sec=s.AUDIT_OUTBOX_ALERT_SEC)
+    app.state.dispatcher.start()  # re-publishes dispositions left pending by a crash or an audit outage
     yield
+    await app.state.dispatcher.stop()
+    await app.state.client.aclose()
+
+
+def _on_published(conn, row: dict) -> None:
+    """In the transaction that marks the event published: the disposition becomes final."""
+    if row["event_type"] == "HUMAN_DISPOSITION":
+        conn.execute(update(CaseRow).where(CaseRow.case_id == row["record_id"], CaseRow.status == CaseStatus.AUDIT_PENDING.value).values(status=CaseStatus.DISPOSED.value))
 
 
 app = FastAPI(title="p2p case-service", version="2.0.0", lifespan=lifespan)
@@ -92,7 +107,8 @@ def db() -> Session:
 
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok"}
+    ob = app.state.outbox.stats(get_settings().AUDIT_OUTBOX_ALERT_SEC)
+    return {"status": "degraded" if ob["stuck"] else "ok", "audit_outbox": ob}
 
 
 @app.post("/v1/cases")
@@ -140,30 +156,82 @@ def get_case(case_id: str) -> dict:
         return to_dict(row)
 
 
+def _disposition_event_id(case_id: str) -> str:
+    return f"HUMAN_DISPOSITION:{case_id}"  # one ledger block per case, however often the disposition is retried
+
+
 @app.post("/v1/cases/{case_id}/disposition")
-async def dispose(case_id: str, d: Disposition) -> dict:
+async def dispose(case_id: str, d: Disposition):
     if d.decision not in {"CONFIRMED_FRAUD", "FALSE_POSITIVE", "OVERRIDDEN"}:
         raise HTTPException(422, "decision must be CONFIRMED_FRAUD | FALSE_POSITIVE | OVERRIDDEN")
+    event_id = _disposition_event_id(case_id)
     with db() as s:
         row = s.get(CaseRow, case_id)
         if not row:
             raise HTTPException(404, "case not found")
         if row.status == CaseStatus.DISPOSED.value:
             raise HTTPException(409, "case already disposed")
-        if row.dossier is None:
-            raise HTTPException(409, "dossier not ready; investigation still running")
-        row.status, row.decision, row.analyst_id, row.rationale = CaseStatus.DISPOSED.value, d.decision, d.analyst_id, d.rationale
-        row.accepted_recommendation, row.disposed_at = int(d.accepted_recommendation), now()
-        s.commit()
-        out = to_dict(row)
-    try:  # SOX: human decision into the immutable ledger
-        async with http_client() as c:
-            await c.post(f"{get_settings().AUDIT_URL}/v1/entries", json={"event_type": "HUMAN_DISPOSITION", "record_id": case_id, "actor": d.analyst_id,
-                                                                        "payload": {"decision": d.decision, "accepted_recommendation": d.accepted_recommendation,
-                                                                                    "recommended_action": out["recommended_action"], "rationale": d.rationale}})
-    except httpx.HTTPError:
-        pass
+        if row.status == CaseStatus.AUDIT_PENDING.value:
+            # a retry of the very same disposition just re-attempts the ledger append; anything else must wait for it
+            if (row.decision, row.analyst_id, row.rationale, bool(row.accepted_recommendation)) != (d.decision, d.analyst_id, d.rationale, d.accepted_recommendation):
+                raise HTTPException(409, "a different disposition for this case is awaiting audit acknowledgement")
+        else:
+            if row.dossier is None:
+                raise HTTPException(409, "dossier not ready; investigation still running")
+            row.status, row.decision, row.analyst_id, row.rationale = CaseStatus.AUDIT_PENDING.value, d.decision, d.analyst_id, d.rationale
+            row.accepted_recommendation, row.disposed_at = int(d.accepted_recommendation), now()
+            # decision state and its audit event commit in ONE transaction: a crash can neither lose the event nor leave it without the state
+            app.state.outbox.enqueue(s.connection(), "HUMAN_DISPOSITION", case_id, {
+                "decision": d.decision, "accepted_recommendation": d.accepted_recommendation, "recommended_action": row.recommended_action,
+                "rationale": d.rationale}, actor=d.analyst_id, event_id=event_id)
+            s.commit()
+    await app.state.dispatcher.publish_now(event_id)
+    with db() as s:
+        out = to_dict(s.get(CaseRow, case_id))
+    if out["status"] != CaseStatus.DISPOSED.value:
+        return JSONResponse(status_code=202, headers={"Retry-After": "5"}, content={
+            **out, "audit_pending": True, "retryable": True,
+            "detail": "disposition recorded but not final: the audit ledger has not acknowledged it yet; repeat the same request or wait for reconciliation"})
     return out
+
+
+@app.post("/v1/cases/{case_id}/audit/retry")
+async def retry_audit(case_id: str):
+    """Re-attempt the ledger append for a disposition that is still AUDIT_PENDING (the dispatcher also does this on a timer)."""
+    with db() as s:
+        row = s.get(CaseRow, case_id)
+        if not row:
+            raise HTTPException(404, "case not found")
+        status = row.status
+    if status == CaseStatus.AUDIT_PENDING.value:
+        await app.state.dispatcher.publish_now(_disposition_event_id(case_id))
+    with db() as s:
+        out = to_dict(s.get(CaseRow, case_id))
+    if out["status"] == CaseStatus.AUDIT_PENDING.value:
+        return JSONResponse(status_code=202, headers={"Retry-After": "5"}, content={**out, "audit_pending": True, "retryable": True})
+    return out
+
+
+@app.get("/v1/audit/outbox")
+def audit_outbox() -> dict:
+    """Operator view of audit events the ledger has not acknowledged yet (nothing is ever discarded)."""
+    ob = app.state.outbox
+    return {**ob.stats(get_settings().AUDIT_OUTBOX_ALERT_SEC),
+            "events": [{k: r[k] for k in ("event_id", "event_type", "record_id", "attempts", "last_error", "created_at", "next_attempt_at")} for r in ob.pending(200)]}
+
+
+@app.post("/v1/audit/outbox/drain")
+async def audit_outbox_drain() -> dict:
+    """Reconcile now: publish what is pending, then verify the ledger's hash chain end to end."""
+    import httpx
+    res = await app.state.dispatcher.drain_once(force=True)
+    try:
+        v = await app.state.client.get(f"{get_settings().AUDIT_URL}/v1/verify")
+        v.raise_for_status()
+        res["ledger"] = v.json()
+    except httpx.HTTPError as exc:
+        res["ledger"] = {"valid": None, "detail": f"audit service unreachable: {exc}"}
+    return res
 
 
 @app.get("/v1/metrics")

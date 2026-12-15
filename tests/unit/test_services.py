@@ -50,7 +50,7 @@ def test_scoring_requires_bearer_token_when_configured(world, monkeypatch):
 
 def test_case_service_lifecycle_and_kpis(world, engine, by_type, monkeypatch, tmp_path):
     monkeypatch.setenv("CASE_DB_URL", f"sqlite:///{tmp_path}/cases.sqlite")  # isolated from any e2e run sharing the session dir
-    monkeypatch.setenv("AUDIT_URL", "http://127.0.0.1:1")  # audit unreachable: disposition must still succeed
+    monkeypatch.setenv("AUDIT_URL", "http://127.0.0.1:1")  # audit unreachable: the disposition is recorded but not final (see test_audit_fail_closed)
     reset_settings_cache()
     from p2p.common.models import CaseDossier, Action, RiskAssessment, RiskClass, TransactionIdentifiers, GraphFindings
     from p2p.services.case.app import app
@@ -66,8 +66,21 @@ def test_case_service_lifecycle_and_kpis(world, engine, by_type, monkeypatch, tm
         assert c.put(f"/v1/cases/{case['case_id']}/dossier", json=d.model_dump(mode="json", by_alias=True)).json()["status"] == "PENDING_REVIEW"
         assert c.post(f"/v1/cases/{case['case_id']}/disposition", json={"decision": "BOGUS", "analyst_id": "a", "rationale": "r"}).status_code == 422
         out = c.post(f"/v1/cases/{case['case_id']}/disposition", json={"decision": "CONFIRMED_FRAUD", "analyst_id": "a", "rationale": "r", "accepted_recommendation": True})
-        assert out.status_code == 200 and out.json()["status"] == "DISPOSED"
+        assert out.status_code == 202 and out.json()["status"] == "AUDIT_PENDING"  # audit down: not a completed disposition
+        assert c.get("/v1/metrics").json()["gross_prevented_loss"] == 0
         assert c.post(f"/v1/cases/{case['case_id']}/disposition", json={"decision": "FALSE_POSITIVE", "analyst_id": "a", "rationale": "r"}).status_code == 409
+        # once the ledger acknowledges (simulated by publishing against an in-process audit stand-in) the case is final and counted
+        import asyncio
+        from p2p.services.audit.ledger import FileSink, Ledger
+        led = Ledger(FileSink(tmp_path / "ledger.jsonl"))
+
+        class _Audit:
+            async def post(self, url, json):
+                b = led.append(json["event_type"], json["record_id"], json["payload"], json["actor"], json.get("event_id")); b.pop("duplicate", None)
+                return type("R", (), {"raise_for_status": lambda s: None, "json": lambda s: {"index": b["index"], "hash": b["hash"], "block": b}})()
+        app.state.dispatcher.client = lambda: _Audit()
+        assert asyncio.run(app.state.dispatcher.drain_once(force=True))["published"] == 1
+        assert c.get(f"/v1/cases/{case['case_id']}").json()["status"] == "DISPOSED"
         m = c.get("/v1/metrics").json()
         assert m["gross_prevented_loss"] == pytest.approx(sc.amount) and m["recommendation_acceptance_rate"] == 1.0
         assert "Investigator console" in c.get("/").text

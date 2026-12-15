@@ -7,9 +7,9 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any
+from typing import Literal, Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 
 # ── enums ────────────────────────────────────────────────────────────────────
@@ -41,6 +41,7 @@ class Route(str, Enum):
 class CaseStatus(str, Enum):
     INVESTIGATING = "INVESTIGATING"
     PENDING_REVIEW = "PENDING_REVIEW"
+    AUDIT_PENDING = "AUDIT_PENDING"  # an analyst has decided, but the ledger has not yet acknowledged it: not yet a completed disposition
     DISPOSED = "DISPOSED"
 
 
@@ -265,7 +266,17 @@ class Decision(BaseModel):
     dossier: CaseDossier | None = None  # populated when wait_for_investigation=true and ready
     requires_human_signoff: bool = False
     audit_hash: str = ""
+    audit_status: Literal["PENDING", "RECORDED"] = "PENDING"  # RECORDED only once the ledger has acknowledged (and we verified) the decision event
     total_latency_ms: float = 0.0
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def payment_release_allowed(self) -> bool:
+        """The ERP may release payment only for an AUTO_APPROVE whose audit record is durable and verified. Holds and blocks never release."""
+        return self.final_action is Action.AUTO_APPROVE and self.audit_status == "RECORDED" and bool(self.audit_hash)
+
+    def with_audit(self, audit_hash: str) -> "Decision":
+        return self.model_copy(update={"audit_hash": audit_hash, "audit_status": "RECORDED"})
 
 
 class Disposition(BaseModel):
