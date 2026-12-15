@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash   # = bash -eo pipefail: without it `gate | tee summary` would hide the gate's exit code
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true

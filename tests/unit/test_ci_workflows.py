@@ -63,3 +63,18 @@ def test_live_integration_jobs_are_manual_confirmed_and_behind_environments():
         assert job["environment"] and "inputs.confirm == 'RUN'" in job["if"], name
     assert integ["jobs"]["gcp-plan"]["permissions"]["id-token"] == "write"  # federation, not a stored key
     assert "credentials_json" not in (WF / "integration.yml").read_text()
+
+
+def test_piped_gates_cannot_hide_a_failure():
+    ci = load("ci.yml")
+    assert ci["defaults"]["run"]["shell"] == "bash"  # explicit shell => -eo pipefail; the implicit one has no pipefail, so `gate | tee` always exited 0
+    for s in steps(ci):
+        if "| tee" in s.get("run", "") or "| xargs" in s.get("run", ""):
+            assert not s.get("shell") or s["shell"] == "bash"
+
+
+def test_the_dev_extra_installs_everything_the_tests_would_otherwise_skip_on():
+    import tomllib
+    dev = " ".join(tomllib.loads((WF.parents[1] / "pyproject.toml").read_text())["project"]["optional-dependencies"]["dev"])
+    for need in ("psycopg", "playwright", "python-hcl2", "pyyaml"):
+        assert need in dev, need
