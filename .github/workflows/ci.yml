@@ -147,7 +147,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4.2.2
         with: { persist-credentials: false }
-      - uses: hashicorp/setup-terraform@v3.1.2
+      - uses: hashicorp/setup-terraform@v4.0.1
         with: { terraform_version: "1.9.8", terraform_wrapper: false }
       - uses: actions/setup-python@v5.6.0
         with: { python-version: "${{ env.PYTHON_VERSION }}" }
