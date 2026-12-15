@@ -1,0 +1,6 @@
+# Copy to backend.hcl (git-ignored) and pass it: terraform init -backend-config=backend.hcl
+# Create the bucket and key first with deploy/scripts/bootstrap_state_backend.sh. Nothing here is a secret; the bucket is private, versioned,
+# customer-key encrypted and locked natively by the gcs backend. Use a different `prefix` per environment.
+bucket             = "my-project-p2p-tfstate"
+prefix             = "p2p/prod"
+kms_encryption_key = "projects/my-project/locations/us-central1/keyRings/p2p-tfstate/cryptoKeys/state"

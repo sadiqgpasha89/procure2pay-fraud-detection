@@ -8,3 +8,10 @@ data/runtime/
 *.egg-info/
 .terraform/
 *.tfstate*
+
+backend.hcl
+*.tfplan
+tfplan*
+.terraform/
+*.auto.tfvars
+terraform.tfvars
