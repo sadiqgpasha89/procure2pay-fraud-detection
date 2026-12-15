@@ -144,7 +144,9 @@ def decision_event(sc: ScoringResult, key: str, action: Action) -> dict:
     return {"event_type": f"DECISION_{sc.route.value}", "record_id": sc.invoice_id, "event_id": _decision_event_id(key), "payload": {
         "action": action.value, "violations": sc.tier1.violations, "score": sc.tier2.composite_score if sc.tier2 else None,
         "model_version": sc.tier2.model_version if sc.tier2 else None, "idempotency_key": key, "policy_version": sc.tier1.policy_version,
-        "amounts": sc.normalisation.audit_summary() if sc.normalisation else None}}
+        "amounts": sc.normalisation.audit_summary() if sc.normalisation else None,
+        "drift": ({"state": sc.drift.state, "action": sc.drift.action, "route_overridden": sc.drift.route_overridden, "policy_version": sc.drift.policy_version,
+                   "max_psi": sc.drift.max_psi, "worst_feature": sc.drift.worst_feature, "evaluated_at": sc.drift.evaluated_at} if sc.drift else None)}}
 
 
 def _processing_response(invoice_id: str, key: str) -> JSONResponse:

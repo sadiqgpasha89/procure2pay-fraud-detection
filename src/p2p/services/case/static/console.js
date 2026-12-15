@@ -69,6 +69,27 @@ async function queue() {
     return tr;
   }));
 }
+// Model health: the drift state every scoring instance is applying right now, with what it is based on. All values are rendered as text.
+const BAD_STATES = ['SEVERE_DRIFT', 'MONITOR_STALE', 'MONITOR_UNAVAILABLE'];
+async function drift() {
+  const d = await j('/v1/drift');
+  const box = $('#h');
+  if (!d.model_version) { box.replaceChildren(el('b', {}, 'Model health '), el('span', { class: 'kpi' }, 'no model has been promoted yet')); return; }
+  const st = d.state, ev = d.evaluation;
+  const cls = BAD_STATES.includes(st.state) ? 'HIGH' : st.state === 'MARGINAL_SHIFT' ? 'MED' : 'OK';
+  const rows = ev ? Object.entries(ev.features || {}).sort((a, b) => b[1].psi - a[1].psi).slice(0, 8) : [];
+  box.replaceChildren(
+    el('div', { class: 'bar' }, el('span', {}, el('b', {}, 'Model health '), el('span', { class: 'pill ' + cls, data: { drift: st.state } }, st.state),
+      el('span', { class: 'kpi' }, ' model '), el('code', {}, d.model_version), el('span', { class: 'kpi' }, ' · policy '), el('code', {}, d.policy_version)),
+      el('span', { class: 'kpi' }, 'response: ', el('b', {}, st.action))),
+    ...(st.reasons || []).map((r) => el('div', { class: 'ev' }, r)),
+    ev ? el('div', { class: 'ev' }, 'window ' + ev.window_start + ' → ' + ev.window_end + ' · ' + ev.sample_size + ' observations · max PSI ' + (ev.max_psi ?? '–')
+      + (ev.worst_feature ? ' (' + ev.worst_feature + ')' : '')) : null,
+    rows.length ? el('table', { class: 'feat' }, el('thead', {}, el('tr', {}, el('th', {}, 'feature'), el('th', {}, 'PSI'), el('th', {}, 'Wasserstein'), el('th', {}, 'severity'))),
+      el('tbody', {}, ...rows.map(([f, r]) => el('tr', {}, el('td', {}, f), el('td', {}, r.psi), el('td', {}, r.wasserstein), el('td', {}, r.severity))))) : null,
+    ...(d.alerts || []).slice(0, 3).map((a) => el('div', { class: 'ev' }, 'alert ' + new Date(a.created_at * 1000).toISOString() + ' · ' + a.severity + ' · ' + a.state + ' · '
+      + (a.features || []).slice(0, 3).map((f) => f.feature + ' PSI ' + f.psi).join(', ') + ' · n=' + a.sample_size)));
+}
 const section = (title, ...body) => el('p', {}, el('b', {}, title), ...body);
 const list = (title, items) => items && items.length ? [section(title), ...items.map((n) => el('div', { class: 'ev' }, n))] : [];
 
@@ -105,7 +126,7 @@ function dispose(id, decision, accepted) {
   return act(() => j('/v1/cases/' + encodeURIComponent(id) + '/disposition', { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ decision, rationale: 'Reviewed in console', accepted_recommendation: accepted }) }), id);
 }
-async function refresh() { try { await Promise.all([metrics(), queue()]); } catch (e) { showError(e); } }
+async function refresh() { try { await Promise.all([metrics(), queue(), drift()]); } catch (e) { showError(e); } }
 
 $('#f').addEventListener('change', () => queue().catch(showError));
 whoami();

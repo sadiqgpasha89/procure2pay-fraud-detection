@@ -51,23 +51,42 @@ class Bundle:
     baseline: dict[str, dict]  # per-feature training distribution: edges/expected/quantiles (drift monitor)
 
 
+def resolve_release(root: Path, store=None) -> tuple[str, float, float, str | None]:
+    """Which model bundle and which thresholds are in production: (bundle_version, tau1, tau2, registry entry).
+
+    staging/prod: ONLY what a human risk owner promoted in the model registry; with nothing promoted the service refuses to start. The TAU_1/TAU_2 settings do not apply.
+    dev: the `current` file written by the training run, with the TAU settings (ungoverned, like the other dev-only modes)."""
+    s = get_settings()
+    if s.ENV == "dev":
+        return (root / "current").read_text().strip(), s.TAU_1, s.TAU_2, None
+    from p2p.ml.governance import open_governance
+    active = (store or open_governance()).active()
+    if active is None:
+        raise RuntimeError(f"ENV={s.ENV}: no model has been promoted. A risk owner must approve a registered candidate (POST /v1/models/<id>/approve) before scoring can start.")
+    return active.bundle_version, active.tau1, active.tau2, active.entry_id
+
+
 class Tier2Scorer:
-    def __init__(self, bundle: Bundle):
+    def __init__(self, bundle: Bundle, tau1: float | None = None, tau2: float | None = None, entry_id: str | None = None):
         self.b = bundle
         self.s = get_settings()
+        self.tau1, self.tau2 = (self.s.TAU_1 if tau1 is None else tau1), (self.s.TAU_2 if tau2 is None else tau2)
+        self.entry_id = entry_id
         self._fast_if = FastIForest(bundle.iforest)
         bundle.lgbm.set_params(n_jobs=1)  # single-row inference: OpenMP fan-out costs more than the work and thrashes under concurrency
 
     @classmethod
-    def load(cls, model_dir: Path | None = None, version: str | None = None) -> "Tier2Scorer":
+    def load(cls, model_dir: Path | None = None, version: str | None = None, store=None) -> "Tier2Scorer":
         root = model_dir or get_settings().model_dir
-        version = version or (root / "current").read_text().strip()
-        return cls(joblib.load(root / version / "bundle.joblib"))
+        if version is not None:  # an explicit version is for evaluation and tests; production never passes one
+            return cls(joblib.load(root / version / "bundle.joblib"))
+        version, tau1, tau2, entry = resolve_release(root, store)
+        return cls(joblib.load(root / version / "bundle.joblib"), tau1, tau2, entry)
 
     @staticmethod
-    def model_card(model_dir: Path | None = None) -> dict:
+    def model_card(model_dir: Path | None = None, store=None) -> dict:
         root = model_dir or get_settings().model_dir
-        version = (root / "current").read_text().strip()
+        version = resolve_release(root, store)[0]
         return json.loads((root / version / "model_card.json").read_text())
 
     # ── vectorised helpers (also used by training/eval) ─────────────────────
@@ -98,7 +117,7 @@ class Tier2Scorer:
         factors = [ShapContribution(feature=self.b.feature_order[i], value=round(float(X[0, i]), 4), shap_value=round(float(contrib[i]), 4))
                    for i in order if contrib[i] > 0]
         return Tier2Result(composite_score=score, supervised_score=round(sup, 4), anomaly_score=round(anom, 4), graph_score=round(g, 4),
-                           classification=classify(score, self.s.TAU_1, self.s.TAU_2), contributions=factors,
+                           classification=classify(score, self.tau1, self.tau2), tau1=self.tau1, tau2=self.tau2, contributions=factors,
                            fallback_penalty=fallback_penalty, model_version=self.b.version,
                            latency_ms=round((time.perf_counter() - t0) * 1000, 3))
 

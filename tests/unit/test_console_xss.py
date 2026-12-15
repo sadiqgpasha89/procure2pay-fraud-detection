@@ -206,6 +206,28 @@ def test_amounts_show_original_base_rate_and_provenance_as_text(page, console):
     assert_inert(page)
 
 
+def test_model_health_panel_renders_drift_state_features_and_alerts_as_text(page, console, monkeypatch):
+    import time as _time
+
+    from p2p.services.case import app as case_app
+    mv, f = PAYLOADS[0], PAYLOADS[1]
+    monkeypatch.setattr(case_app, "_production_model", lambda: (mv, PAYLOADS[2]))
+    gov = case_app.app.state.gov
+    detail = {"model_version": mv, "state": "SEVERE_DRIFT", "worst_feature": f, "window_start": PAYLOADS[3], "window_end": PAYLOADS[4], "window_hours": 168,
+              "features": {f: {"psi": 0.4, "wasserstein": 1.5, "severity": PAYLOADS[5], "n": 300, "missing_rate": 0.0}}, "quality": [{"kind": PAYLOADS[6], "severity": "SEVERE_DRIFT", "detail": PAYLOADS[7]}],
+              "reasons": [PAYLOADS[8], PAYLOADS[9]], "policy_version": "p", "action": "AUTO_APPROVAL_DISABLED"}
+    gov.save_evaluation(mv, "SEVERE_DRIFT", 0.4, 300, detail, at=_time.time())
+    gov.add_alert(mv, "CRITICAL", "SEVERE_DRIFT", {"model_version": mv, "features": [{"feature": f, "psi": 0.4}], "sample_size": 300, "reasons": [PAYLOADS[8]]})
+    load(page, console, wait="#h .pill")
+    page.wait_for_function("document.querySelector('#h .pill').dataset.drift === 'SEVERE_DRIFT'")
+    body = page.inner_text("#h")
+    assert "SEVERE_DRIFT" in body and "AUTO_APPROVAL_DISABLED" in body and "300 observations" in body
+    for p in (mv, f, PAYLOADS[3], PAYLOADS[8], PAYLOADS[9]):
+        assert p in body or p.strip() in " ".join(body.split()), p  # every hostile string is displayed verbatim, as text
+    assert page.evaluate("document.querySelectorAll('#h *').length") < 80
+    assert_inert(page)
+
+
 def test_server_error_text_is_shown_as_text(page, console):
     load(page, console)
     page.route("**/v1/cases/CASE-X-0/disposition", lambda r: r.fulfill(status=500, body="<img src=x onerror=window.__pwned='err'>", content_type="text/html"))

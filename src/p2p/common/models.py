@@ -188,7 +188,24 @@ class Tier2Result(BaseModel):
     contributions: list[ShapContribution] = Field(default_factory=list)
     fallback_penalty: float = 0.0
     model_version: str = ""
+    tau1: float | None = None  # the thresholds this classification used (they are part of the approved model release, not a free setting)
+    tau2: float | None = None
     latency_ms: float = 0.0
+
+
+class DriftDecision(BaseModel):
+    """What the drift monitor said about the model that scored this invoice, and what the response policy did about it."""
+
+    state: str  # STABLE | INSUFFICIENT_DATA | MARGINAL_SHIFT | SEVERE_DRIFT | UNEVALUATED | MONITOR_STALE | MONITOR_UNAVAILABLE
+    action: str = "NONE"  # NONE | SHADOW_REVIEW | AUTO_APPROVAL_DISABLED
+    route_overridden: bool = False  # the model said APPROVE, the drift policy sent it to a human
+    policy_version: str = ""
+    model_version: str = ""
+    evaluated_at: str | None = None
+    max_psi: float | None = None
+    worst_feature: str | None = None
+    sample_size: int | None = None
+    reasons: list[str] = Field(default_factory=list)
 
 
 class ScoringResult(BaseModel):
@@ -206,6 +223,7 @@ class ScoringResult(BaseModel):
     tier1: Tier1Result
     tier2: Tier2Result | None = None
     features: dict[str, float] = Field(default_factory=dict)
+    drift: DriftDecision | None = None
     total_latency_ms: float = 0.0
 
 

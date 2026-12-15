@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,6 +31,7 @@ from p2p.data.repository import LabelStore, Warehouse
 from p2p.features.builder import FEATURE_ORDER, FeatureBuilder
 from p2p.features.graph import KnowledgeGraph
 from p2p.ml.drift import make_baseline
+from p2p.ml.governance import GovernanceStore, open_governance
 from p2p.ml.scorer import Bundle, Tier2Scorer, classify, composite, graph_score
 from p2p.rules.engine import RuleEngine
 
@@ -51,7 +53,12 @@ def p_at_k(y: np.ndarray, s: np.ndarray, k: int) -> float:
     return float(y[np.argsort(-s)[:k]].mean()) if k else 0.0
 
 
-def train(wh_path: Path, out_dir: Path, seed: int = 11) -> dict:
+def train(wh_path: Path, out_dir: Path, seed: int = 11, registry: GovernanceStore | None = None) -> dict:
+    """Train, evaluate and write the bundle. The result is a registry CANDIDATE: in staging/prod it is NOT used for scoring (and `current` is not written) until a
+    human risk owner approves it (POST /v1/models/<id>/approve). In ENV=dev the run promotes itself so the local demo works."""
+    s = get_settings()
+    if registry is None and s.ENV != "dev":
+        raise RuntimeError(f"ENV={s.ENV}: a training run must register its result in the model registry (pass registry=open_governance()); it cannot promote itself")
     t0 = time.time()
     wh, labels = Warehouse(wh_path, readonly=True), LabelStore(wh_path, readonly=True).labels()
     df = build_frame(wh, labels)
@@ -136,7 +143,15 @@ def train(wh_path: Path, out_dir: Path, seed: int = 11) -> dict:
     ver_dir.mkdir(parents=True, exist_ok=True)
     joblib.dump(bundle, ver_dir / "bundle.joblib")
     (ver_dir / "model_card.json").write_text(json.dumps(card, indent=2))
-    (out_dir / "current").write_text(version)
+    if registry is not None:
+        e2e = m["end_to_end_test"]
+        registry.register_candidate(version, s.TAU_1, s.TAU_2, os.getenv("TRAINED_BY", "ml-pipeline"), {
+            "trained_at": card["trained_at"], "data": card["data"], "tier2_population": m["tier2_population"],
+            "end_to_end": {k: e2e[k] for k in ("recall_overall", "flag_rate_legit(FPR)", "precision_of_flags", "auto_approve_rate", "thresholds")}})
+    if s.ENV == "dev":
+        (out_dir / "current").write_text(version)
+        if registry is not None:
+            registry.auto_promote_dev(version)
     df.drop(columns=["ts"]).assign(ts=df.ts.astype(str)).to_csv(out_dir.parent / "features.csv", index=False)
     return card
 
@@ -147,7 +162,7 @@ def main() -> None:
     ap.add_argument("--warehouse", type=Path, default=s.warehouse_path)
     ap.add_argument("--out", type=Path, default=s.model_dir)
     a = ap.parse_args()
-    card = train(a.warehouse, a.out)
+    card = train(a.warehouse, a.out, registry=open_governance())
     print(json.dumps({"version": card["version"], **card["metrics"]}, indent=2))
 
 
