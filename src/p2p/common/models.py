@@ -11,6 +11,8 @@ from typing import Literal, Any
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field
 
+from p2p.common.fx import Normalisation
+
 
 # ── enums ────────────────────────────────────────────────────────────────────
 class RiskClass(str, Enum):
@@ -194,7 +196,11 @@ class ScoringResult(BaseModel):
 
     invoice_id: str
     vendor_id: str
-    amount: float = 0.0
+    amount: float = 0.0  # in `currency` (the base currency); 0.0 when the invoice could not be normalised: see `normalisation` and `original_*`
+    currency: str = "USD"
+    original_amount: float | None = None  # as invoiced
+    original_currency: str | None = None
+    normalisation: Normalisation | None = None  # original + base amounts, FX rate, source and version, PO currency check, approval limit, any error
     po_reference: str | None = None
     route: Route
     tier1: Tier1Result
@@ -241,6 +247,7 @@ class CaseDossier(BaseModel):
     guardrail_notes: list[str] = Field(default_factory=list)
     llm_provider: str = ""
     synthesis_latency_sec: float = 0.0
+    normalisation: Normalisation | None = None  # original amount/currency, base-currency equivalent, rate, source and version
 
 
 class InvestigationRequest(BaseModel):
@@ -249,7 +256,7 @@ class InvestigationRequest(BaseModel):
     case_id: str
     invoice_id: str
     vendor_id: str
-    amount: float
+    amount: float  # base currency
     po_reference: str | None = None
     scoring: ScoringResult
 

@@ -6,7 +6,7 @@ reference model, JSONL ledger) so the whole system runs on a laptop for ~zero co
 """
 from __future__ import annotations
 
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -56,7 +56,13 @@ class Settings(BaseSettings):
     TAU_2: float = 0.70  # at/above → high risk
     BANK_FREEZE_HOURS: int = 72
     PO_VARIANCE_TOLERANCE: float = 0.10
-    DUAL_APPROVAL_LIMIT: float = 50_000.0
+    DUAL_APPROVAL_LIMIT: float = 50_000.0  # default delegation-of-authority limit, in BASE_CURRENCY (see DOA_POLICY_JSON for per-legal-entity limits)
+    # ── currency: every comparison and every limit is in ONE base currency, using an approved FX table (see p2p.common.fx) ──
+    BASE_CURRENCY: str = "USD"
+    SUPPORTED_CURRENCIES: str = "USD,EUR,GBP,INR,JPY"  # comma-separated ISO codes; anything else is held, never assumed to be at parity
+    FX_RATES_PATH: str = ""  # approved rate table written by the treasury feed (default DATA_DIR/fx_rates.json)
+    FX_MAX_AGE_DAYS: int = 4  # a rate older than this on the transaction date is stale: hold for review (4 covers a long weekend)
+    DOA_POLICY_JSON: str = ""  # {"currency": "USD", "limits": {"ENT-01": 50000, "ENT-02": 25000, "*": 50000}}; limits are in the base currency, per legal entity
     GR_MIN_COVERAGE: float = 0.95  # goods receipt value must cover at least this share of the invoice total (3-way match)
     OCR_CONFIDENCE_MIN: float = 0.85
     FALLBACK_RISK_PENALTY: float = 0.15
@@ -131,6 +137,10 @@ class Settings(BaseSettings):
             errs.append("OPERATOR_AUTH=jwt requires OPERATOR_PUBLIC_KEY, OPERATOR_ISSUER and OPERATOR_AUDIENCE")
         if self.OPERATOR_AUTH == "iap" and not self.IAP_AUDIENCE:
             errs.append("OPERATOR_AUTH=iap requires IAP_AUDIENCE")
+        try:
+            self.doa_policy  # parse now: a bad or wrongly-denominated approval-limit policy must stop the service, not surface mid-payment-run
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(f"invalid DOA_POLICY_JSON: {exc}") from exc
         if errs:
             raise ValueError(f"insecure configuration for ENV={self.ENV}: " + "; ".join(errs))
         return self
@@ -153,6 +163,26 @@ class Settings(BaseSettings):
         return self.DATA_DIR / "audit" / "ledger.jsonl"
 
     @property
+    def fx_rates_path(self) -> Path:
+        return Path(self.FX_RATES_PATH) if self.FX_RATES_PATH else self.DATA_DIR / "fx_rates.json"
+
+    @cached_property
+    def doa_policy(self):
+        from p2p.common.fx import DoaPolicy
+        if not self.DOA_POLICY_JSON.strip():
+            return DoaPolicy(self.BASE_CURRENCY.upper(), {"*": self.DUAL_APPROVAL_LIMIT})
+        import json
+        doc = json.loads(self.DOA_POLICY_JSON)
+        limits = {str(k): float(v) for k, v in doc.get("limits", {}).items()}
+        if "*" not in limits:
+            raise ValueError('DOA_POLICY_JSON must define a default limit under "*"')
+        if any(v <= 0 for v in limits.values()):
+            raise ValueError("DOA limits must be positive")
+        if str(doc.get("currency", "")).upper() != self.BASE_CURRENCY.upper():
+            raise ValueError(f"DOA limits are declared in {doc.get('currency')!r} but BASE_CURRENCY is {self.BASE_CURRENCY!r}: state the limits in the base currency")
+        return DoaPolicy(self.BASE_CURRENCY.upper(), limits)
+
+    @property
     def case_db_url(self) -> str:
         return f"sqlite:///{(self.DATA_DIR / 'cases.sqlite').resolve()}"
 
@@ -172,3 +202,8 @@ def get_settings() -> Settings:
 
 def reset_settings_cache() -> None:
     get_settings.cache_clear()
+    try:  # the FX table is cached per (path, base, age, currencies); a settings reset must reload it
+        from p2p.common.fx import clear_caches
+        clear_caches()
+    except ImportError:  # pragma: no cover
+        pass

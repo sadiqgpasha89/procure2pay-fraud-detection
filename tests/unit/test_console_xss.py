@@ -181,6 +181,31 @@ def test_disposed_and_audit_pending_views_escape_actor_and_decision(page, consol
     assert_inert(page)
 
 
+def test_amounts_show_original_base_rate_and_provenance_as_text(page, console):
+    from datetime import datetime
+
+    from sqlalchemy.orm import Session
+
+    from p2p.services.case.app import CaseRow, app
+    money = {"amount": 50000.0, "currency": "EUR", "base_amount": 54000.0, "base_currency": "USD", "rate": 1.08, "rate_date": "2026-03-10",
+             "rate_source": PAYLOADS[0], "rate_version": "v7"}
+    norm = {"base_currency": "USD", "legal_entity": PAYLOADS[1], "approval_limit": 50000.0, "invoice": money, "purchase_order": {**money, "currency": "USD", "amount": 54000.0, "rate": 1.0},
+            "currency_mismatch": True, "po_variance": 0.0, "error_code": None, "error": None, "fx_source": PAYLOADS[0], "fx_version": "v7"}
+    with Session(app.state.engine) as s:
+        s.add(CaseRow(case_id="CASE-X-FX", invoice_id="INV-FX-1", vendor_id="V-1", amount=54000.0, route="INVESTIGATE", status="PENDING_REVIEW",
+                      scoring={"tier1": {"violations": []}, "tier2": {"composite_score": 0.5}, "normalisation": norm, "original_amount": 50000.0, "original_currency": "EUR"},
+                      dossier={**_dossier("CASE-X-FX", "ok"), "normalisation": norm}, recommended_action="HOLD_PAYMENT", created_at=datetime(2026, 1, 1), dossier_at=datetime(2026, 1, 1)))
+        s.commit()
+    load(page, console)
+    page.click("tr.row[data-id='CASE-X-FX']")
+    page.wait_for_selector("#d .pill")
+    body = page.inner_text("#d")
+    assert "50,000.00 EUR" in body and "54,000.00 USD" in body and "rate 1.08 effective 2026-03-10" in body and "v7" in body
+    assert PAYLOADS[0] in body and PAYLOADS[1] in body  # the hostile provenance strings are displayed, as text
+    assert "CURRENCY MISMATCH" in body and "approval limit 50,000.00 USD" in body
+    assert_inert(page)
+
+
 def test_server_error_text_is_shown_as_text(page, console):
     load(page, console)
     page.route("**/v1/cases/CASE-X-0/disposition", lambda r: r.fulfill(status=500, body="<img src=x onerror=window.__pwned='err'>", content_type="text/html"))

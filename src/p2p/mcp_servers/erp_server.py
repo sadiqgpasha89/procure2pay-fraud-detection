@@ -11,6 +11,8 @@ from typing import Any
 
 from fastmcp import FastMCP
 
+from p2p.common.fx import FxError, get_doa, get_normaliser
+
 from p2p.common.evidence import content_hash, make_evidence
 from p2p.common.security import mask_iban, mask_phone, mask_tax_id
 from p2p.data.repository import Warehouse, open_warehouse
@@ -55,13 +57,26 @@ def get_transaction_context(invoice_id: str) -> dict:
     vendor = w.get_vendor(inv.vendor_id)
     evidence = [_ev(f"INV:{inv.invoice_id}", inv)]
     match: dict[str, Any] = {"po_present": po is not None, "goods_receipt_present": gr is not None and gr.received_at <= inv.invoice_date}
+    n = get_normaliser().normalise(inv, po, gr, get_doa())
+    match["amounts"] = {"original_amount": inv.total_amount, "original_currency": inv.currency, "base_currency": n.base_currency,
+                        "base_amount": n.invoice.base_amount if n.invoice else None, "fx_rate": n.invoice.rate if n.invoice else None,
+                        "fx_rate_date": str(n.invoice.rate_date) if n.invoice and n.invoice.rate_date else None, "fx_source": n.fx_source, "fx_version": n.fx_version,
+                        "approval_limit": n.approval_limit, "legal_entity": n.legal_entity, "currency_mismatch": n.currency_mismatch,
+                        "error": f"{n.error_code}: {n.error}" if n.error_code else None}
+    if n.invoice and n.invoice.rate_date:
+        if rec := get_normaliser().rates.record(n.invoice.currency, n.invoice.rate_date):
+            evidence.append(_ev(f"FX:{n.invoice.currency}@{n.invoice.rate_date}", rec))
     if po:
         evidence.append(_ev(f"PO:{po.po_id}", po))
-        match.update(po_amount=po.amount, invoice_total=inv.total_amount, po_variance_pct=round(100 * (inv.total_amount - po.amount) / po.amount, 2),
+        # variance is the ECONOMIC variance: both amounts in the base currency at the invoice date's approved rate; None (never a guess) if that is impossible
+        match.update(po_amount=po.amount, po_currency=po.currency, invoice_total=inv.total_amount, invoice_currency=inv.currency,
+                     po_amount_base=n.purchase_order.base_amount if n.purchase_order else None, invoice_total_base=n.invoice.base_amount if n.invoice else None,
+                     po_variance_pct=round(100 * n.po_variance, 2) if n.ok and n.po_variance is not None else None,
                      segregation_of_duties_violation=po.created_by == po.approved_by, po_created_by=po.created_by, po_approved_by=po.approved_by)
     if gr:
         evidence.append(_ev(f"GR:{gr.gr_id}", gr))
-        match.update(goods_received_amount=gr.received_amount, goods_receipt_coverage_pct=round(100 * gr.received_amount / inv.total_amount, 1))
+        match.update(goods_received_amount=gr.received_amount, goods_received_currency=po.currency if po else None,
+                     goods_receipt_coverage_pct=round(100 * n.goods_receipt.base_amount / n.invoice.base_amount, 1) if n.ok and n.goods_receipt and n.invoice.base_amount else None)
     if vendor:
         evidence.append(_ev(f"VENDOR:{vendor.vendor_id}", vendor))
     return {"invoice": _masked_invoice(inv), "purchase_order": po.model_dump(mode="json") if po else None,
@@ -78,14 +93,24 @@ def get_vendor_invoice_history(invoice_id: str, months: int = 12, limit: int = 1
     if inv is None:
         return {"error": f"invoice {invoice_id} not found"}
     hist = w.vendor_invoices(inv.vendor_id, inv.invoice_date, since=inv.invoice_date - timedelta(days=30 * months), exclude=invoice_id)
-    amounts = [h.total_amount for h in hist]
+    fx = get_normaliser()
+    amounts, skipped = [], 0
+    for h in hist:  # each prior invoice in the base currency at the rate effective on its own date; one we cannot value is reported, never silently averaged in
+        try:
+            amounts.append(fx.to_base(h.total_amount, h.currency, h.invoice_date))
+        except FxError:
+            skipped += 1
+    try:
+        cur = fx.to_base(inv.total_amount, inv.currency, inv.invoice_date)
+    except FxError:
+        cur = None
     recent = hist[-limit:]
-    summary = {"vendor_id": inv.vendor_id, "prior_invoice_count": len(hist),
-               "mean_amount": round(sum(amounts) / len(amounts), 2) if amounts else None, "max_amount": max(amounts) if amounts else None,
-               "current_vs_mean_ratio": round(inv.total_amount / (sum(amounts) / len(amounts)), 2) if amounts else None,
+    summary = {"vendor_id": inv.vendor_id, "prior_invoice_count": len(hist), "amounts_in": fx.base, "invoices_without_usable_fx_rate": skipped,
+               "mean_amount": round(sum(amounts) / len(amounts), 2) if amounts else None, "max_amount": round(max(amounts), 2) if amounts else None,
+               "current_vs_mean_ratio": round(cur / (sum(amounts) / len(amounts)), 2) if amounts and cur is not None else None,
                "off_hours_share": round(sum(h.invoice_date.weekday() >= 5 or h.invoice_date.hour < 7 or h.invoice_date.hour >= 19 for h in hist) / len(hist), 3) if hist else None}
     return {"summary": summary, "recent_invoices": [{"invoice_id": h.invoice_id, "invoice_number": h.invoice_number, "date": h.invoice_date.isoformat(),
-                                                    "total_amount": h.total_amount, "cost_center": h.cost_center} for h in recent],
+                                                    "total_amount": h.total_amount, "currency": h.currency, "cost_center": h.cost_center} for h in recent],
             "evidence": [_ev(f"INV:{h.invoice_id}", h) for h in recent]}
 
 
@@ -117,19 +142,41 @@ def find_related_invoices(invoice_id: str) -> dict:
     t = inv.invoice_date
     prior = w.vendor_invoices(inv.vendor_id, t, since=t - timedelta(days=7), exclude=invoice_id)
     dup_num = [i for i in w.same_number_invoices(inv.vendor_id, inv.invoice_number, invoice_id, t)]
-    near = [i for i in prior if abs(i.total_amount - inv.total_amount) / max(inv.total_amount, 1) < 0.01 and i not in dup_num]
+    fx, doa = get_normaliser(), get_doa()
+
+    def base(i) -> float | None:
+        try:
+            return fx.to_base(i.total_amount, i.currency, i.invoice_date)
+        except FxError:
+            return None
+
+    cur = base(inv)
+    near = [i for i in prior if cur and (b := base(i)) is not None and abs(b - cur) / max(cur, 1) < 0.01 and i not in dup_num]
     comp = [i for i in prior if i.invoice_date >= t - timedelta(hours=24) and i.cost_center == inv.cost_center]
-    total_24h = round(inv.total_amount + sum(i.total_amount for i in comp), 2)
-    row = lambda i: {"invoice_id": i.invoice_id, "invoice_number": i.invoice_number, "date": i.invoice_date.isoformat(), "total_amount": i.total_amount}  # noqa: E731
+    comp_base = [base(i) for i in comp]
+    total_24h = round(cur + sum(b for b in comp_base if b is not None), 2) if cur is not None else None
+    row = lambda i: {"invoice_id": i.invoice_id, "invoice_number": i.invoice_number, "date": i.invoice_date.isoformat(), "total_amount": i.total_amount, "currency": i.currency}  # noqa: E731
     return {"same_invoice_number": [row(i) for i in dup_num], "same_amount_within_7d": [row(i) for i in near],
             "companions_within_24h_same_cost_center": [row(i) for i in comp], "combined_24h_total_including_current": total_24h,
-            "dual_approval_limit": 50_000.0,
+            "amounts_in": fx.base, "companions_without_usable_fx_rate": sum(b is None for b in comp_base),
+            "dual_approval_limit": doa.limit_for(inv.entity_code), "dual_approval_limit_currency": doa.currency, "legal_entity": inv.entity_code,
             "evidence": [_ev(f"INV:{i.invoice_id}", i) for i in {x.invoice_id: x for x in (*dup_num, *near, *comp)}.values()]}
+
+
+def _fx_record(key: str) -> dict | None:
+    ccy, _, d = key.partition("@")
+    try:
+        from datetime import date
+        return get_normaliser().rates.record(ccy, date.fromisoformat(d))
+    except ValueError:
+        return None
 
 
 def _resolve(record_id: str) -> Any | None:
     w = wh()
     kind, _, key = record_id.partition(":")
+    if kind == "FX":
+        return _fx_record(key)
     return {"INV": w.get_invoice, "PO": w.get_po, "GR": lambda k: _gr(w, k), "VENDOR": w.get_vendor,
             "BANKCHG": lambda k: next((b for v in w.vendors() for b in w.bank_changes(v.vendor_id) if b.change_id == k), None)}.get(kind, lambda _: None)(key)
 

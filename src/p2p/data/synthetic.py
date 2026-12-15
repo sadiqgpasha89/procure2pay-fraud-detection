@@ -478,6 +478,8 @@ def write_world(world: World, out_dir: Path) -> Warehouse:
     wh.load(vendors=world.vendors.values(), employees=world.employees.values(), pos=world.pos, grs=world.grs,
             invoices=world.invoices, bank_changes=world.bank_changes, documents=world.documents,
             labels=[(k, v[0], v[1]) for k, v in world.labels.items()])
+    from p2p.common.fx import write_reference_rates
+    write_reference_rates(out_dir / "fx_rates.json")  # the approved FX table the scoring path reads (production: the treasury feed's file via FX_RATES_PATH)
     return wh
 
 
