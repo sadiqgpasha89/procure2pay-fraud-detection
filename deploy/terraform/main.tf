@@ -352,8 +352,8 @@ resource "google_cloud_run_v2_service" "svc" {
       }
       dynamic "env" {
         for_each = {
-          SCORING_URL = local.urls["scoring"], CASE_URL = local.urls["case"], AUDIT_URL = local.urls["audit"],
-          MCP_ERP_URL = "${local.urls["mcp-erp"]}/mcp", MCP_GRAPH_URL = "${local.urls["mcp-graph"]}/mcp", MCP_KNOWLEDGE_URL = "${local.urls["mcp-knowledge"]}/mcp",
+          SCORING_URL       = local.urls["scoring"], CASE_URL = local.urls["case"], AUDIT_URL = local.urls["audit"],
+          MCP_ERP_URL       = "${local.urls["mcp-erp"]}/mcp", MCP_GRAPH_URL = "${local.urls["mcp-graph"]}/mcp", MCP_KNOWLEDGE_URL = "${local.urls["mcp-knowledge"]}/mcp",
           GRAPH_ANALYST_URL = local.urls["graph-analyst"], DOC_AUDITOR_URL = local.urls["doc-auditor"], INVESTIGATOR_URL = local.urls["investigator"],
         }
         content {
