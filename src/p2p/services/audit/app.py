@@ -17,6 +17,7 @@ class Entry(BaseModel):
     record_id: str
     payload: dict[str, Any] = {}
     actor: str = "SYSTEM"
+    event_id: str | None = None  # stable id from the caller's outbox: makes the append idempotent (exactly-once in the chain)
 
 
 def build_ledger() -> Ledger:
@@ -44,8 +45,9 @@ def health() -> dict:
 
 @app.post("/v1/entries")
 def append(e: Entry) -> dict:
-    b = app.state.ledger.append(e.event_type, e.record_id, e.payload, e.actor)
-    return {"index": b["index"], "hash": b["hash"]}
+    b = app.state.ledger.append(e.event_type, e.record_id, e.payload, e.actor, e.event_id)
+    duplicate = bool(b.pop("duplicate", False))
+    return {"index": b["index"], "hash": b["hash"], "block": b, "duplicate": duplicate}
 
 
 @app.get("/v1/verify")

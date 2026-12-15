@@ -44,11 +44,13 @@ async function show(id){const c=await j('/v1/cases/'+id),d=c.dossier;
  <p><b>Graph:</b> ${esc(d.graph_findings.details)}</p>
  <p><b>Evidence (hash-verified)</b></p>${d.evidence_manifest.map(e=>`<div class=ev>${e.source} · ${esc(e.record_id)} · <code>${e.verification_hash.slice(0,16)}…</code></div>`).join('')}
  ${d.guardrail_notes.length?`<p><b>Guardrails</b></p>${d.guardrail_notes.map(n=>`<div class=ev>${esc(n)}</div>`).join('')}`:''}
- ${c.status==='DISPOSED'?`<p class=kpi>Disposed: ${c.decision} by ${c.analyst_id}</p>`:`<p>
+ ${c.status==='DISPOSED'?`<p class=kpi>Disposed: ${c.decision} by ${c.analyst_id}</p>`:c.status==='AUDIT_PENDING'?`<p class=kpi>Decision ${esc(c.decision)} by ${esc(c.analyst_id)} is awaiting audit-ledger acknowledgement and is not final yet.</p>
+  <button onclick="retryAudit('${id}')">Retry audit acknowledgement</button>`:`<p>
   <button class=p onclick="dispo('${id}','CONFIRMED_FRAUD',true)">Confirm fraud</button>
   <button onclick="dispo('${id}','FALSE_POSITIVE',false)">False positive</button></p>`}`}
 async function dispo(id,decision,acc){await j(`/v1/cases/${id}/disposition`,{method:'POST',headers:{'content-type':'application/json'},
  body:JSON.stringify({decision,analyst_id:'analyst.demo',rationale:'Reviewed in console',accepted_recommendation:acc})});await refresh();show(id)}
+async function retryAudit(id){await j(`/v1/cases/${id}/audit/retry`,{method:'POST'});await refresh();show(id)}
 async function refresh(){await Promise.all([metrics(),queue()])}
 $('#f').onchange=queue;refresh();setInterval(refresh,5000);
 </script></body></html>

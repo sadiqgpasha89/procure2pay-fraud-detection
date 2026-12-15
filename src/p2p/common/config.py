@@ -10,6 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -73,6 +74,16 @@ class Settings(BaseSettings):
     AUDIT_SINK: Literal["file", "gcs"] = "file"
     AUDIT_GCS_BUCKET: str = ""
     AUDIT_BQ_TABLE: str = ""  # project.dataset.table, optional analytics sink
+
+    # ── audit outbox (decisions and dispositions are only final once the ledger has acknowledged them) ──
+    AUDIT_OUTBOX_INTERVAL_SEC: float = 5.0  # dispatcher / reconciliation cadence
+    AUDIT_OUTBOX_ALERT_SEC: float = 300.0  # an unacknowledged event older than this is reported as stuck (log + gauge + /health)
+
+    @model_validator(mode="after")
+    def _production_audit_guard(self) -> "Settings":
+        if self.ENV in ("staging", "prod") and (self.AUDIT_SINK != "gcs" or not self.AUDIT_GCS_BUCKET):
+            raise ValueError(f"ENV={self.ENV} requires AUDIT_SINK=gcs and AUDIT_GCS_BUCKET (a WORM bucket); the local file ledger is dev-only")
+        return self
 
     # ── derived paths ──────────────────────────────────────────────────────────
     @property

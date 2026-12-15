@@ -11,7 +11,7 @@ import hashlib
 import json
 import os
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -85,15 +85,24 @@ class Ledger:
         ok, why = self.verify()
         if not ok:
             raise RuntimeError(f"ledger integrity failure on startup: {why}")
+        # event ids live inside the hashed payload (`_event_id`), so de-duplication survives restarts and cannot be forged after the fact
+        self._by_event: dict[str, int] = {b["payload"]["_event_id"]: b["index"] for b in self.chain if isinstance(b.get("payload"), dict) and "_event_id" in b["payload"]}
 
-    def append(self, event_type: str, record_id: str, payload: dict[str, Any], actor: str = "SYSTEM") -> dict[str, Any]:
+    def append(self, event_type: str, record_id: str, payload: dict[str, Any], actor: str = "SYSTEM", event_id: str | None = None) -> dict[str, Any]:
+        """Append a block. With ``event_id`` the call is idempotent: a repeat returns the original block instead of writing a second one."""
         with self._lock:
+            if event_id is not None:
+                if (i := self._by_event.get(event_id)) is not None:
+                    return {**self.chain[i], "duplicate": True}
+                payload = {**payload, "_event_id": event_id}
             prev = self.chain[-1]["hash"] if self.chain else GENESIS
-            b = {"index": len(self.chain), "timestamp": datetime.now(timezone.utc).isoformat(), "event_type": event_type, "record_id": record_id,
+            b = {"index": len(self.chain), "timestamp": datetime.now(UTC).isoformat(), "event_type": event_type, "record_id": record_id,
                  "actor": actor, "payload": payload, "previous_hash": prev}
             b["hash"] = block_hash(b)
             self.primary.write(b)  # durable first; a mirror failure must not lose the record
             self.chain.append(b)
+            if event_id is not None:
+                self._by_event[event_id] = b["index"]
         for m in self.mirrors:
             try:
                 m.write(b)
