@@ -28,6 +28,7 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=int(os.getenv("PORT", "0")))
     a = ap.parse_args()
     target, default_port = SERVICES[a.service]
+    os.environ.setdefault("SERVICE_NAME", a.service)  # this process's identity (the auth middleware and token minting read it)
     uvicorn.run(target, host=a.host, port=a.port or default_port, log_level="warning", access_log=False)
 
 

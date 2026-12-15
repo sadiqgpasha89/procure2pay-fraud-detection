@@ -26,8 +26,9 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from p2p.common.config import get_settings
+from p2p.common.identity import IdentityMiddleware, validate_runtime
 from p2p.common.models import Action, Decision, InvestigationRequest, Route, ScoringResult
-from p2p.common.ops import DECISIONS, REQUEST_LATENCY, BearerAuthMiddleware, configure_logging, http_client, metrics_endpoint
+from p2p.common.ops import DECISIONS, REQUEST_LATENCY, configure_logging, http_client, metrics_endpoint
 from p2p.common.outbox import AuditOutbox, OutboxDispatcher
 from p2p.services.gateway.investigator_client import InvestigationError, InvestigatorClient
 
@@ -80,6 +81,7 @@ class DecisionStore:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     configure_logging("gateway")
+    validate_runtime("gateway")
     s = get_settings()
     s.DATA_DIR.mkdir(parents=True, exist_ok=True)
     app.state.store = DecisionStore(os.getenv("DECISION_DB_URL", f"sqlite:///{s.decision_db_path.resolve()}"))
@@ -249,4 +251,4 @@ async def audit_outbox_drain() -> dict:
     return res
 
 
-app.add_middleware(BearerAuthMiddleware)
+app.add_middleware(IdentityMiddleware, service="gateway")

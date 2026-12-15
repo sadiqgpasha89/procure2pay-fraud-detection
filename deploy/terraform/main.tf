@@ -39,6 +39,26 @@ variable "environment" {
     error_message = "environment must be one of dev, staging, prod."
   }
 }
+variable "erp_service_account" {
+  type        = string
+  default     = ""
+  description = "Service account email of the ERP / payment run that calls the gateway (identity 'erp'). Required outside dev."
+}
+variable "ops_service_account" {
+  type        = string
+  default     = ""
+  description = "Optional service account for operations tooling (identity 'ops': reconciliation, benchmark). Never granted ledger write access."
+}
+variable "iap_audience" {
+  type        = string
+  default     = ""
+  description = "IAP audience (/projects/<number>/global/backendServices/<id>) of the load balancer fronting the case console. Required outside dev."
+}
+variable "operator_roles_json" {
+  type        = string
+  default     = "{}"
+  description = "JSON map of operator email -> roles (analyst, investigator, approver, auditor, administrator). Operators without a mapping can sign in but do nothing."
+}
 variable "min_audit_retention_days" {
   type    = number
   default = 2555 # ~7 years (SOX 802)
@@ -76,36 +96,36 @@ locals {
     "doc-auditor"   = { port = 8302, min = 0, vertex = true, public = false }
     "investigator"  = { port = 8300, min = 0, vertex = true, public = false }
   }
+  service_accounts = merge(
+    { for k, v in google_service_account.svc : k => v.email },
+    var.erp_service_account != "" ? { erp = var.erp_service_account } : {},
+    var.ops_service_account != "" ? { ops = var.ops_service_account } : {},
+  )
+  # callee -> callers allowed to invoke it. Mirrors POLICY in src/p2p/common/identity.py (the app enforces the finer per-route rules);
+  # a service that is not listed cannot even reach the callee: Cloud Run answers 403 before any code runs.
+  callers = {
+    "gateway"       = concat(var.erp_service_account != "" ? ["erp"] : [], var.ops_service_account != "" ? ["ops"] : [])
+    "scoring"       = concat(["gateway"], var.ops_service_account != "" ? ["ops"] : [])
+    "case"          = concat(["gateway"], var.ops_service_account != "" ? ["ops"] : [])
+    "audit"         = ["gateway", "case"] # the only two services that write the ledger
+    "mcp-erp"       = ["investigator", "doc-auditor"]
+    "mcp-graph"     = ["investigator", "graph-analyst"]
+    "mcp-knowledge" = ["investigator", "doc-auditor"]
+    "investigator"  = ["gateway"]
+    "graph-analyst" = ["investigator"]
+    "doc-auditor"   = ["investigator"]
+  }
+  invoker_pairs = merge([for callee, who in local.callers : { for caller in who : "${caller}->${callee}" => { callee = callee, caller = caller } }]...)
   urls = { for k, v in local.services : k => "https://${k}-${data.google_project.this.number}.${var.region}.run.app" }
 }
 
 data "google_project" "this" { project_id = var.project_id }
 
 # ── secrets / identities ────────────────────────────────────────────────────────
-resource "random_password" "service_token" {
-  length  = 48
-  special = false
-}
-resource "google_secret_manager_secret" "service_token" {
-  secret_id = "p2p-service-token"
-  replication { auto {} }
-  depends_on = [google_project_service.apis]
-}
-resource "google_secret_manager_secret_version" "service_token" {
-  secret      = google_secret_manager_secret.service_token.id
-  secret_data = random_password.service_token.result
-}
-
 resource "google_service_account" "svc" {
   for_each     = local.services
   account_id   = "p2p-${each.key}"
   display_name = "p2p ${each.key}"
-}
-resource "google_secret_manager_secret_iam_member" "token_access" {
-  for_each  = local.services
-  secret_id = google_secret_manager_secret.service_token.id
-  role      = "roles/secretmanager.secretAccessor"
-  member    = "serviceAccount:${google_service_account.svc[each.key].email}"
 }
 resource "google_project_iam_member" "vertex" {
   for_each = { for k, v in local.services : k => v if v.vertex }
@@ -224,6 +244,14 @@ resource "google_cloud_run_v2_service" "svc" {
   for_each = local.services
   name     = each.key
   location = var.region
+  # Only the gateway (ERP) and the console (operators, via IAP) sit behind a load balancer; everything else is reachable from inside the VPC only.
+  ingress = each.value.public ? "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER" : "INGRESS_TRAFFIC_INTERNAL_ONLY"
+  lifecycle {
+    precondition {
+      condition     = var.environment == "dev" || (var.iap_audience != "" && var.erp_service_account != "")
+      error_message = "environment=${var.environment} requires iap_audience (operator login) and erp_service_account (the payment run's identity)."
+    }
+  }
   template {
     service_account = google_service_account.svc[each.key].email
     scaling {
@@ -298,14 +326,31 @@ resource "google_cloud_run_v2_service" "svc" {
           value = env.value
         }
       }
+      # Identity: no shared secret exists. Each service authenticates with a Google ID token minted for its own service account
+      # (audience = the callee's URL, enforced by Cloud Run IAM and again by the app) and the app applies a per-route caller allow-list.
       env {
-        name = "SERVICE_TOKEN"
-        value_source {
-          secret_key_ref {
-            secret  = google_secret_manager_secret.service_token.secret_id
-            version = "latest"
-          }
-        }
+        name  = "AUTH_MODE"
+        value = "oidc"
+      }
+      env {
+        name  = "SERVICE_NAME"
+        value = each.key
+      }
+      env {
+        name  = "SERVICE_ACCOUNTS_JSON"
+        value = jsonencode(local.service_accounts)
+      }
+      env {
+        name  = "OPERATOR_AUTH"
+        value = "iap"
+      }
+      env {
+        name  = "IAP_AUDIENCE"
+        value = var.iap_audience
+      }
+      env {
+        name  = "OPERATOR_ROLES_JSON"
+        value = var.operator_roles_json
       }
       dynamic "volume_mounts" {
         for_each = contains(["case", "gateway"], each.key) ? [1] : []
@@ -340,17 +385,23 @@ resource "google_cloud_run_v2_service" "svc" {
       }
     }
   }
-  depends_on = [google_secret_manager_secret_version.service_token, google_secret_manager_secret_version.state_dsn]
+  depends_on = [google_secret_manager_secret_version.state_dsn]
 }
 
-# Services enforce the bearer token themselves (BearerAuthMiddleware), so Cloud Run-level invocation is open.
-# Hardening path: ingress=internal + Direct VPC egress + OIDC ID tokens (roles/run.invoker per caller) — see docs/ARCHITECTURE.md §9.
+# Per-caller invocation: a service account may call only the services listed for it in local.callers. No public principal is bound
+# anywhere (neither anonymous nor any-signed-in-user); the console is reachable only through IAP (see the IAP service agent binding below).
 resource "google_cloud_run_v2_service_iam_member" "invoker" {
-  for_each = local.services
-  name     = google_cloud_run_v2_service.svc[each.key].name
+  for_each = local.invoker_pairs
+  name     = google_cloud_run_v2_service.svc[each.value.callee].name
   location = var.region
   role     = "roles/run.invoker"
-  member   = "allUsers"
+  member   = "serviceAccount:${local.service_accounts[each.value.caller]}"
+}
+resource "google_cloud_run_v2_service_iam_member" "iap_console" {
+  name     = google_cloud_run_v2_service.svc["case"].name
+  location = var.region
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:service-${data.google_project.this.number}@gcp-sa-iap.iam.gserviceaccount.com"
 }
 
 output "gateway_url" { value = google_cloud_run_v2_service.svc["gateway"].uri }

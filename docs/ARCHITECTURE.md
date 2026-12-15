@@ -107,7 +107,20 @@ Data note: `PurchaseOrder.second_approved_by` is a new optional field. Records i
 
 ## 6. Security
 
-Bearer token between all services (REST, MCP, A2A); `/health`, `/metrics` and agent cards stay open. PII (tax id, IBAN, phone) is masked in tool output; graph results redact shared values for employee links. Tool allow-lists per agent plus a `before_tool_callback` audit log. Production hardening path: Cloud Run internal ingress + Direct VPC egress + OIDC identity tokens (`roles/run.invoker` per caller), Secret Manager rotation, IAP in front of the console.
+**Identity, not a shared secret.** `p2p/common/identity.py` puts one fail-closed gate (`IdentityMiddleware`) in front of every service, including the MCP and A2A transports. Only `/health`, `/metrics` and the public agent card are open. Every other route must match a rule in `POLICY` (callee → method/path → allowed *service identities* and *operator roles*); a route with no rule is denied even to authenticated callers, and a test enumerates the real routes of every app to prove it.
+
+| Caller → callee | Credential | Checked |
+|---|---|---|
+| service → service | `AUTH_MODE=jwt`: Ed25519 JWT signed with the caller's own key; `oidc` (GCP): Google ID token of the caller's service account | issuer is a registered service, audience = *this* callee, `exp`/`iat`/`jti` present, lifetime ≤ 5 min, algorithm pinned (no `none`/HS*), then the per-route allow-list |
+| operator → console | `OPERATOR_AUTH=iap` (Cloud IAP) or `jwt` (any OIDC IdP) | signature, issuer, audience, expiry; roles from the token or `OPERATOR_ROLES_JSON` |
+
+- A service holds only **its own** private key; tokens are minted per request (cached ≤ 60 s) and bound to one callee, so a stolen token is useless elsewhere and a compromised service can only call what the table lists for it. In particular only `gateway` and `case` can write the audit ledger (`POST /v1/entries`); no human and no other service can.
+- **Operators.** Roles: `analyst`, `investigator`, `approver`, `auditor`, `administrator`. Analysts read; investigators/approvers dispose; **overriding a recommendation needs `approver`**; the outbox/reconciliation views are `auditor`/`administrator`. The actor of a disposition and of its audit event is the verified principal. `analyst_id` in a body is accepted only if it equals that principal (otherwise 403), so nobody can act as someone else.
+- **The console** is served only to an authenticated operator and never contains a service credential; the browser does not send an actor.
+- **Startup guard.** `ENV=staging|prod` refuses to start unless `AUTH_MODE` is `jwt`/`oidc` (so an empty or placeholder `SERVICE_TOKEN`, or any shared bearer secret, fails), `OPERATOR_AUTH` is `iap`/`jwt` with its settings, `SERVICE_TOKEN` is unset, and the audit sink is the GCS WORM bucket.
+- **Development only.** `AUTH_MODE=off|shared` and `OPERATOR_AUTH=dev` (no login; dev principal with all roles, or `X-Operator-Id`/`X-Operator-Roles` headers) exist so the stack runs on a laptop. `Settings` rejects all three outside `ENV=dev`, and every service logs `auth_weak` at start-up while they are active. For a realistic local run: `python -m p2p.common.identity gen-keys DIR`, then `AUTH_MODE=jwt SERVICE_KEY_DIR=DIR SERVICE_PUBLIC_KEYS_JSON=$(cat DIR/public-keys.json) python -m p2p.stack up` (each process is handed only its own key; see `tests/e2e/test_full_stack_jwt.py`).
+- **GCP.** Terraform no longer provisions a shared secret or binds any public principal: each service runs as its own service account in `AUTH_MODE=oidc`, `roles/run.invoker` is granted per caller (`local.callers`, mirroring `POLICY`), non-edge services use internal-only ingress, the gateway and console sit behind a load balancer (the console behind IAP). Not run through `terraform validate` here (no binary available): review the plan.
+- PII (tax id, IBAN, phone) is masked in tool output; graph results redact shared values for employee links. Tool allow-lists per agent plus a `before_tool_callback` audit log.
 
 ## 7. Scaling notes
 

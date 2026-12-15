@@ -8,15 +8,15 @@ import httpx
 from google.adk.a2a.utils.agent_to_a2a import to_a2a
 from google.adk.agents import BaseAgent
 from google.adk.agents.remote_a2a_agent import AGENT_CARD_WELL_KNOWN_PATH, RemoteA2aAgent
-from starlette.responses import JSONResponse
-
 from google.genai import types
+from starlette.responses import JSONResponse
 
 from p2p.agents.investigator import InvestigatorAgent
 from p2p.agents.specialists import build_document_auditor, build_graph_analyst
 from p2p.common.config import get_settings
+from p2p.common.identity import IdentityMiddleware, ServiceAuth, validate_runtime
 from p2p.common.models import InvestigationRequest
-from p2p.common.ops import BearerAuthMiddleware, configure_logging, metrics_endpoint
+from p2p.common.ops import configure_logging, metrics_endpoint
 
 
 def _specialist_task(ctx, agent_name, converter):
@@ -31,18 +31,19 @@ def _specialist_task(ctx, agent_name, converter):
 
 def remote_agent(name: str, base_url: str, description: str, minimal_task: bool = False) -> RemoteA2aAgent:
     """Client-side proxy for an agent running in another process (A2A over HTTP, JSON-RPC)."""
-    client = httpx.AsyncClient(timeout=get_settings().INVESTIGATION_TIMEOUT_SEC, headers=get_settings().auth_headers())
+    client = httpx.AsyncClient(timeout=get_settings().INVESTIGATION_TIMEOUT_SEC, auth=ServiceAuth())
     return RemoteA2aAgent(name=name, description=description, agent_card=f"{base_url.rstrip('/')}{AGENT_CARD_WELL_KNOWN_PATH}", httpx_client=client,
                           context_builder=_specialist_task if minimal_task else None)
 
 
 def _serve(agent: BaseAgent, public_url: str, service: str):
     configure_logging(service)
+    validate_runtime(service)
     u = urlparse(public_url)
     app = to_a2a(agent, host=u.hostname or "localhost", port=u.port or (443 if u.scheme == "https" else 80), protocol=u.scheme or "http")
     app.add_route("/health", lambda _: JSONResponse({"status": "ok", "service": service}))
     app.add_route("/metrics", metrics_endpoint)
-    return BearerAuthMiddleware(app)
+    return IdentityMiddleware(app, service)
 
 
 def build_graph_analyst_app():

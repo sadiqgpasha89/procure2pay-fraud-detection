@@ -15,7 +15,7 @@ import re
 import time
 import uuid
 from collections.abc import AsyncGenerator
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import structlog
 from fastmcp import Client
@@ -31,8 +31,14 @@ from p2p.agents.narrative import check_narrative, template_narrative
 from p2p.agents.policy import decide_action
 from p2p.agents.schemas import Finding, SpecialistReport, parse_report_ex
 from p2p.common.config import get_settings
+from p2p.common.identity import mint_service_token
 from p2p.common.models import (
-    CaseDossier, Evidence, GraphFindings, InvestigationRequest, RiskAssessment, TransactionIdentifiers,
+    CaseDossier,
+    Evidence,
+    GraphFindings,
+    InvestigationRequest,
+    RiskAssessment,
+    TransactionIdentifiers,
 )
 
 log = structlog.get_logger(__name__)
@@ -45,7 +51,7 @@ class EvidenceVerifier:
     def __init__(self) -> None:
         s = get_settings()
         self.urls = {"ERP": s.MCP_ERP_URL, "GRAPH_DB": s.MCP_GRAPH_URL, "KNOWLEDGE_BASE": s.MCP_KNOWLEDGE_URL}
-        self.token = s.SERVICE_TOKEN or None
+        self.services = {"ERP": "mcp-erp", "GRAPH_DB": "mcp-graph", "KNOWLEDGE_BASE": "mcp-knowledge"}
 
     async def verify(self, items: list[Evidence]) -> dict[tuple[str, str], bool]:
         out: dict[tuple[str, str], bool] = {}
@@ -58,7 +64,7 @@ class EvidenceVerifier:
                 out.update({(e.source, e.record_id): False for e in evs})
                 continue
             try:
-                async with Client(url, auth=self.token) as c:
+                async with Client(url, auth=mint_service_token(self.services[source])) as c:  # fresh credential bound to that MCP server
                     for e in evs:
                         r = await c.call_tool("verify_evidence", {"record_id": e.record_id, "verification_hash": e.verification_hash})
                         out[(e.source, e.record_id)] = bool((r.data or {}).get("valid"))
@@ -149,7 +155,7 @@ class InvestigatorAgent(BaseAgent):
         graph_f = [f for f in verified if f.kind in GRAPH_KINDS]
         nodes = sorted({n for f in graph_f for n in re.findall(r"\b(?:EMP|VEND)-\d+\b", f.claim)} - {req.vendor_id})
         dossier = CaseDossier(
-            case_id=req.case_id, timestamp=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            case_id=req.case_id, timestamp=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             transaction_identifiers=TransactionIdentifiers(invoice_id=req.invoice_id, vendor_id=req.vendor_id, po_reference=req.po_reference),
             risk_assessment=RiskAssessment(composite_risk_score=t2.composite_score if t2 else 1.0, classification=t2.classification if t2 else "HIGH_RISK",
                                            rule_violations=t1.violations, top_contributing_factors=(t2.contributions[:3] if t2 else [])),
@@ -171,4 +177,4 @@ def _narrator_instruction(ctx: ReadonlyContext) -> str:
 
 
 def new_case_id() -> str:
-    return f"CASE-{datetime.now(timezone.utc).year}-{uuid.uuid4().hex[:6].upper()}"
+    return f"CASE-{datetime.now(UTC).year}-{uuid.uuid4().hex[:6].upper()}"

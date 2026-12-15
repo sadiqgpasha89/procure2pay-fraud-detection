@@ -8,7 +8,8 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from p2p.common.config import get_settings
-from p2p.common.ops import BearerAuthMiddleware, configure_logging, metrics_endpoint
+from p2p.common.identity import IdentityMiddleware, validate_runtime
+from p2p.common.ops import configure_logging, metrics_endpoint
 from p2p.services.audit.ledger import BigQuerySink, FileSink, GcsSink, Ledger
 
 
@@ -30,6 +31,7 @@ def build_ledger() -> Ledger:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     configure_logging("audit")
+    validate_runtime("audit")
     app.state.ledger = build_ledger()
     yield
 
@@ -71,4 +73,4 @@ def entry(index: int) -> dict:
     return chain[index]
 
 
-app.add_middleware(BearerAuthMiddleware)
+app.add_middleware(IdentityMiddleware, service="audit")

@@ -42,11 +42,13 @@ def _wait(names: list[str], timeout: float) -> list[str]:
 def up(timeout: float = 90.0) -> int:
     """Start in dependency waves (tools + specialists → investigator → case + gateway) so each service can warm its upstreams."""
     env = {**os.environ, "HOST": "127.0.0.1"}
+    key_dir = env.pop("SERVICE_KEY_DIR", "")  # AUTH_MODE=jwt locally: each process is handed ONLY its own private key (python -m p2p.common.identity gen-keys DIR)
     t0 = time.time()
     for wave in WAVES:
         for name in wave:
             log = open(run_dir() / f"{name}.log", "w")
-            p = subprocess.Popen([sys.executable, "-m", "p2p.serve", name, "--host", "127.0.0.1"], stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+            penv = {**env, "SERVICE_NAME": name, **({"SERVICE_PRIVATE_KEY": str(Path(key_dir) / f"{name}.key")} if key_dir else {})}
+            p = subprocess.Popen([sys.executable, "-m", "p2p.serve", name, "--host", "127.0.0.1"], stdout=log, stderr=subprocess.STDOUT, env=penv, start_new_session=True)
             (run_dir() / f"{name}.pid").write_text(str(p.pid))
         if pending := _wait(wave, timeout):
             print("FAILED to become healthy:", pending, "— see", run_dir())

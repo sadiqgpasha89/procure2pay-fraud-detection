@@ -10,6 +10,7 @@ from google.adk.runners import InMemoryRunner
 from google.genai import types
 
 from p2p.common.config import get_settings
+from p2p.common.identity import ServiceAuth
 from p2p.common.models import CaseDossier, InvestigationRequest
 
 warnings.filterwarnings("ignore", message=".*EXPERIMENTAL.*")
@@ -25,7 +26,7 @@ class InvestigatorClient:
         self._timeout = s.INVESTIGATION_TIMEOUT_SEC
         agent = RemoteA2aAgent(name="investigator", description="Tier-3 investigator (A2A)",
                                agent_card=f"{s.INVESTIGATOR_URL.rstrip('/')}{AGENT_CARD_WELL_KNOWN_PATH}",
-                               httpx_client=httpx.AsyncClient(timeout=self._timeout, headers=s.auth_headers()))
+                               httpx_client=httpx.AsyncClient(timeout=self._timeout, auth=ServiceAuth()))
         self._runner = InMemoryRunner(agent=agent, app_name="p2p-gateway")
 
     async def investigate(self, req: InvestigationRequest) -> CaseDossier:

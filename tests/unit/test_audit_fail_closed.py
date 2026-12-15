@@ -224,21 +224,22 @@ def case_ready(env, engine, by_type):
         yield c, case["case_id"], sc
 
 
-DISPO = {"decision": "OVERRIDDEN", "analyst_id": "analyst.1", "rationale": "reviewed", "accepted_recommendation": False}
+DISPO = {"decision": "OVERRIDDEN", "rationale": "reviewed", "accepted_recommendation": False}
+OP = {"X-Operator-Id": "analyst.1", "X-Operator-Roles": "investigator,approver"}  # dev operator mode: the authenticated principal (auth tests live in test_identity.py)
 
 
 def test_disposition_is_not_complete_until_the_ledger_acknowledges(case_ready, audit):
     c, cid, _ = case_ready
     audit.flaky.down = True
-    r = c.post(f"/v1/cases/{cid}/disposition", json=DISPO)
+    r = c.post(f"/v1/cases/{cid}/disposition", json=DISPO, headers=OP)
     assert r.status_code == 202 and r.json()["status"] == "AUDIT_PENDING" and r.json()["retryable"] is True
     assert c.get(f"/v1/cases/{cid}").json()["status"] == "AUDIT_PENDING"
     assert c.get("/v1/metrics").json()["by_status"]["DISPOSED"] == 0  # not counted as completed
     ob = c.get("/v1/audit/outbox").json()
     assert ob["pending"] == 1 and ob["events"][0]["event_type"] == "HUMAN_DISPOSITION" and ob["events"][0]["last_error"]
     # a different disposition cannot sneak in while the first is awaiting acknowledgement
-    assert c.post(f"/v1/cases/{cid}/disposition", json={**DISPO, "decision": "FALSE_POSITIVE"}).status_code == 409
-    assert c.post(f"/v1/cases/{cid}/disposition", json=DISPO).status_code == 202  # same request: retried, still pending
+    assert c.post(f"/v1/cases/{cid}/disposition", json={**DISPO, "decision": "FALSE_POSITIVE"}, headers=OP).status_code == 409
+    assert c.post(f"/v1/cases/{cid}/disposition", json=DISPO, headers=OP).status_code == 202  # same request: retried, still pending
     audit.flaky.down = False
     drained = c.post("/v1/audit/outbox/drain").json()
     assert drained["published"] == 1 and drained["ledger"]["valid"] is True and drained["pending"] == 0
@@ -250,10 +251,10 @@ def test_disposition_is_not_complete_until_the_ledger_acknowledges(case_ready, a
 
 def test_disposition_completes_immediately_when_audit_is_up_and_retry_endpoint(case_ready, audit):
     c, cid, _ = case_ready
-    r = c.post(f"/v1/cases/{cid}/disposition", json=DISPO)
+    r = c.post(f"/v1/cases/{cid}/disposition", json=DISPO, headers=OP)
     assert r.status_code == 200 and r.json()["status"] == "DISPOSED"
-    assert c.post(f"/v1/cases/{cid}/disposition", json=DISPO).status_code == 409  # already final
-    assert c.post(f"/v1/cases/{cid}/audit/retry").json()["status"] == "DISPOSED"
+    assert c.post(f"/v1/cases/{cid}/disposition", json=DISPO, headers=OP).status_code == 409  # already final
+    assert c.post(f"/v1/cases/{cid}/audit/retry", headers=OP).json()["status"] == "DISPOSED"
     assert len([b for b in audit.chain() if b["event_type"] == "HUMAN_DISPOSITION"]) == 1
 
 
@@ -268,7 +269,7 @@ def test_case_process_killed_between_commit_and_audit_append_recovers_exactly_on
         async def killed(event_id):
             raise RuntimeError("process killed after the DB commit")
         monkeypatch.setattr(app.state.dispatcher, "publish_now", killed)
-        assert c.post(f"/v1/cases/{cid}/disposition", json=DISPO).status_code == 500  # the "process" dies mid-request, after the DB commit
+        assert c.post(f"/v1/cases/{cid}/disposition", json=DISPO, headers=OP).status_code == 500  # the "process" dies mid-request, after the DB commit
         assert c.get(f"/v1/cases/{cid}").json()["status"] == "AUDIT_PENDING"
         assert [b for b in audit.chain() if b["event_type"] == "HUMAN_DISPOSITION"] == []
     # restart: the startup drain publishes the stranded event
@@ -383,7 +384,7 @@ def test_decisions_dossiers_and_dispositions_are_all_in_a_verified_chain(stack, 
         case = case_http.get(f"/v1/cases/{cid}").json()
         sc = ScoringResult.model_validate(case["scoring"])
         assert case_http.put(f"/v1/cases/{cid}/dossier", json=_dossier(cid, sc)).status_code == 200
-        r = case_http.post(f"/v1/cases/{cid}/disposition", json=DISPO)
+        r = case_http.post(f"/v1/cases/{cid}/disposition", json=DISPO, headers=OP)
         assert r.status_code == 200 and r.json()["status"] == "DISPOSED"
     chain = audit.chain()
     kinds = {(b["event_type"], b["record_id"]) for b in chain}
@@ -392,13 +393,14 @@ def test_decisions_dossiers_and_dispositions_are_all_in_a_verified_chain(stack, 
     assert httpx.get(f"{audit.url}/v1/verify").json()["valid"] is True
 
 
-def test_production_requires_the_gcs_worm_sink(monkeypatch):
+def test_production_requires_the_gcs_worm_sink():
     from p2p.common.config import Settings
+    secure = {"AUTH_MODE": "jwt", "SERVICE_PUBLIC_KEYS_JSON": "{}", "OPERATOR_AUTH": "iap", "IAP_AUDIENCE": "aud"}
     with pytest.raises(ValueError, match="AUDIT_SINK=gcs"):
-        Settings(ENV="prod", AUDIT_SINK="file")
+        Settings(ENV="prod", AUDIT_SINK="file", **secure)
     with pytest.raises(ValueError, match="AUDIT_GCS_BUCKET"):
-        Settings(ENV="staging", AUDIT_SINK="gcs", AUDIT_GCS_BUCKET="")
-    assert Settings(ENV="prod", AUDIT_SINK="gcs", AUDIT_GCS_BUCKET="b").AUDIT_SINK == "gcs"
+        Settings(ENV="staging", AUDIT_SINK="gcs", AUDIT_GCS_BUCKET="", **secure)
+    assert Settings(ENV="prod", AUDIT_SINK="gcs", AUDIT_GCS_BUCKET="b", **secure).AUDIT_SINK == "gcs"
     assert Settings(ENV="dev").AUDIT_SINK == "file"
 
 

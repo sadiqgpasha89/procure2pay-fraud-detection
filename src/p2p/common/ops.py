@@ -1,7 +1,6 @@
 """Cross-cutting service plumbing: logging, auth, metrics, circuit breaker, HTTP client."""
 from __future__ import annotations
 
-import hmac
 import logging
 import sys
 import time
@@ -13,7 +12,7 @@ import httpx
 import structlog
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import Response
 
 from p2p.common.config import get_settings
 
@@ -34,31 +33,6 @@ def configure_logging(service: str) -> None:
         cache_logger_on_first_use=True,
     )
     structlog.contextvars.bind_contextvars(service=service)
-
-
-# ── service-to-service auth ──────────────────────────────────────────────────
-OPEN_PATHS = ("/health", "/metrics", "/.well-known/")
-
-
-class BearerAuthMiddleware:
-    """Pure-ASGI shared-secret check. In production Cloud Run IAM (OIDC ID tokens) replaces it:
-    deploy services with `--no-allow-unauthenticated` and grant `roles/run.invoker` per caller."""
-
-    def __init__(self, app: Callable, token: str | None = None):
-        self.app = app
-        self.token = token if token is not None else get_settings().SERVICE_TOKEN
-
-    async def __call__(self, scope: dict, receive: Callable, send: Callable) -> None:
-        if scope["type"] == "http" and self.token:
-            path = scope.get("path", "")
-            if not path.startswith(OPEN_PATHS):
-                headers = dict(scope.get("headers") or [])
-                supplied = headers.get(b"authorization", b"").decode()
-                if not hmac.compare_digest(supplied, f"Bearer {self.token}"):
-                    resp = JSONResponse({"detail": "unauthorized"}, status_code=401)
-                    await resp(scope, receive, send)
-                    return
-        await self.app(scope, receive, send)
 
 
 # ── metrics ──────────────────────────────────────────────────────────────────
@@ -125,4 +99,6 @@ class CircuitBreaker:
 
 # ── HTTP client factory ──────────────────────────────────────────────────────
 def http_client(timeout: float = 10.0) -> httpx.AsyncClient:
-    return httpx.AsyncClient(timeout=timeout, headers=get_settings().auth_headers())
+    """Client for service-to-service calls: a fresh, audience-bound credential is minted per request (see p2p.common.identity)."""
+    from p2p.common.identity import ServiceAuth
+    return httpx.AsyncClient(timeout=timeout, auth=ServiceAuth())

@@ -14,15 +14,16 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import JSON, DateTime, Float, String, create_engine, select, update
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from p2p.common.config import get_settings
+from p2p.common.identity import IdentityMiddleware, principal_of, validate_runtime
 from p2p.common.models import CaseDossier, CaseStatus, Disposition, ScoringResult
-from p2p.common.ops import BearerAuthMiddleware, configure_logging, http_client, metrics_endpoint
+from p2p.common.ops import configure_logging, http_client, metrics_endpoint
 from p2p.common.outbox import AuditOutbox, OutboxDispatcher
 
 INVESTIGATOR_HOURS_PER_FALSE_POSITIVE = 0.75
@@ -77,6 +78,7 @@ def to_dict(c: CaseRow, full: bool = True) -> dict:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     configure_logging("case")
+    validate_runtime("case")
     s = get_settings()
     s.DATA_DIR.mkdir(parents=True, exist_ok=True)
     app.state.engine = create_engine(os.getenv("CASE_DB_URL", s.case_db_url), connect_args={"check_same_thread": False} if "sqlite" in s.case_db_url else {})
@@ -161,9 +163,17 @@ def _disposition_event_id(case_id: str) -> str:
 
 
 @app.post("/v1/cases/{case_id}/disposition")
-async def dispose(case_id: str, d: Disposition):
+async def dispose(case_id: str, d: Disposition, request: Request):
     if d.decision not in {"CONFIRMED_FRAUD", "FALSE_POSITIVE", "OVERRIDDEN"}:
         raise HTTPException(422, "decision must be CONFIRMED_FRAUD | FALSE_POSITIVE | OVERRIDDEN")
+    me = principal_of(request)
+    if me.is_service:
+        raise HTTPException(403, "dispositions are human decisions: a service identity cannot make one")
+    if d.analyst_id not in (None, me.id):
+        raise HTTPException(403, "analyst_id does not match the authenticated operator")  # no acting as someone else
+    if d.decision == "OVERRIDDEN" and "approver" not in me.roles:
+        raise HTTPException(403, "overriding a recommendation requires the approver role")
+    d = d.model_copy(update={"analyst_id": me.id})  # from here on the actor is the verified principal, whatever the body said
     event_id = _disposition_event_id(case_id)
     with db() as s:
         row = s.get(CaseRow, case_id)
@@ -234,6 +244,12 @@ async def audit_outbox_drain() -> dict:
     return res
 
 
+@app.get("/v1/me")
+def me(request: Request) -> dict:
+    p = principal_of(request)
+    return {"id": p.id, "kind": p.kind, "roles": sorted(p.roles)}
+
+
 @app.get("/v1/metrics")
 def metrics() -> dict:
     """Spec §7 KPIs computed from live case data."""
@@ -260,4 +276,4 @@ def ui() -> str:
     return (Path(__file__).parent / "ui.html").read_text(encoding="utf-8")
 
 
-app.add_middleware(BearerAuthMiddleware)
+app.add_middleware(IdentityMiddleware, service="case")
