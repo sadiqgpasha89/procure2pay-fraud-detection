@@ -5,8 +5,11 @@ terraform {
   required_version = ">= 1.6"
   required_providers {
     google = { source = "hashicorp/google", version = "~> 6.0" }
-    random = { source = "hashicorp/random", version = "~> 3.6" }
   }
+  # State holds the identity and configuration of the whole deployment and must never sit on a laptop or in a CI cache. The backend is deliberately PARTIAL:
+  # `terraform init` fails until it is given the bucket, prefix and CMEK key (`-backend-config=backend.hcl`, see backend.hcl.example), so a clean checkout cannot
+  # plan against local state by accident. The bucket is created by deploy/scripts/bootstrap_state_backend.sh (versioned, CMEK, no public access, locking is native to gcs).
+  backend "gcs" {}
 }
 
 variable "project_id" { type = string }
@@ -27,8 +30,19 @@ variable "audit_retention_days" {
   default = 2555 # ~7 years (SOX)
 }
 variable "lock_audit_retention" {
-  type    = bool
-  default = false # a locked retention policy is irreversible: lock it in the first real (staging/prod) apply, never in a throwaway dev project
+  type        = bool
+  default     = false # only for environment=dev: a locked retention policy is irreversible, so it is never set in a throwaway project
+  description = "Lock the audit bucket's retention policy (irreversible). Mandatory for staging and prod: the plan fails without it, because an unlocked policy can be removed and the ledger would not be WORM."
+}
+variable "state_dsn_provisioned" {
+  type        = bool
+  default     = false
+  description = "Two-phase first deployment. Phase 1 (false) creates the database, the secret container and IAM; then deploy/scripts run `python -m p2p.ops.rotate_db_credentials provision` to create the database users and the first secret version OUT OF BAND (no password ever enters Terraform); phase 2 (true) deploys the services that read that secret."
+}
+variable "secret_provisioners" {
+  type        = list(string)
+  default     = []
+  description = "IAM members (group:..., user:...) allowed to add and disable versions of the database secret (they run the provisioning/rotation tool). They cannot read it unless also granted accessor."
 }
 variable "environment" {
   type        = string
@@ -57,7 +71,7 @@ variable "iap_audience" {
 variable "operator_roles_json" {
   type        = string
   default     = "{}"
-  description = "JSON map of operator email -> roles (analyst, investigator, approver, auditor, administrator). Operators without a mapping can sign in but do nothing."
+  description = "JSON map of operator email -> roles (analyst, investigator, approver, auditor, administrator, risk_owner). Operators without a mapping can sign in but do nothing."
 }
 variable "min_audit_retention_days" {
   type    = number
@@ -115,8 +129,10 @@ locals {
     "graph-analyst" = ["investigator"]
     "doc-auditor"   = ["investigator"]
   }
-  invoker_pairs = merge([for callee, who in local.callers : { for caller in who : "${caller}->${callee}" => { callee = callee, caller = caller } }]...)
+  invoker_pairs = var.state_dsn_provisioned ? merge([for callee, who in local.callers : { for caller in who : "${caller}->${callee}" => { callee = callee, caller = caller } }]...) : {}
   urls = { for k, v in local.services : k => "https://${k}-${data.google_project.this.number}.${var.region}.run.app" }
+  # Until the database secret has a version (out-of-band step) the services cannot start, so they are not created yet.
+  deployed_services = var.state_dsn_provisioned ? local.services : {}
 }
 
 data "google_project" "this" { project_id = var.project_id }
@@ -139,6 +155,9 @@ resource "google_storage_bucket" "audit" {
   name                        = "${var.project_id}-p2p-audit-worm"
   location                    = var.region
   uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+  # Never label an erasable bucket as immutable: this label is "locked" only when the retention policy is actually locked.
+  labels = { retention = var.lock_audit_retention ? "worm-locked" : "unlocked-not-worm" }
   versioning { enabled = true }
   retention_policy {
     retention_period = var.audit_retention_days * 86400
@@ -154,6 +173,18 @@ resource "google_storage_bucket" "audit" {
       condition     = var.environment == "dev" || var.audit_retention_days >= var.min_audit_retention_days
       error_message = "environment=${var.environment} requires audit_retention_days >= min_audit_retention_days (${var.min_audit_retention_days})."
     }
+  }
+}
+# Independent of the variables above: after every apply and on every later plan, read the bucket back and fail if it is not locked or retains too little
+# (catches a bucket that was imported, changed out of band, or deployed before the controls existed).
+data "google_storage_bucket" "audit_actual" {
+  name       = google_storage_bucket.audit.name
+  depends_on = [google_storage_bucket.audit]
+}
+check "audit_bucket_is_worm" {
+  assert {
+    condition     = var.environment == "dev" || (length(data.google_storage_bucket.audit_actual.retention_policy) > 0 && try(data.google_storage_bucket.audit_actual.retention_policy[0].is_locked, false) && try(data.google_storage_bucket.audit_actual.retention_policy[0].retention_period, 0) >= var.min_audit_retention_days * 86400)
+    error_message = "The audit bucket's retention policy is not locked or is shorter than ${var.min_audit_retention_days} days: the ledger is NOT write-once. Do not treat this deployment as production."
   }
 }
 resource "google_storage_bucket_iam_member" "audit_writer" {
@@ -215,22 +246,19 @@ resource "google_project_iam_member" "sql_client" {
   role     = "roles/cloudsql.client"
   member   = "serviceAccount:${google_service_account.svc[each.key].email}"
 }
-resource "random_password" "db" {
-  length  = 32
-  special = false
-}
-resource "google_sql_user" "p2p" {
-  name     = "p2p"
-  instance = google_sql_database_instance.state.name
-  password = random_password.db.result
-}
-resource "google_secret_manager_secret" "state_dsn" { # full SQLAlchemy DSN, injected as CASE_DB_URL / DECISION_DB_URL
+# The database login users and their passwords are NOT Terraform resources: a password written by Terraform (random_password, google_sql_user.password,
+# google_secret_manager_secret_version.secret_data) is stored in plaintext in state and in saved plans. Terraform owns only the instance, the database, the secret
+# CONTAINER (metadata) and IAM; `python -m p2p.ops.rotate_db_credentials provision|rotate` creates the users and writes the secret versions (docs/OPERATIONS.md).
+resource "google_secret_manager_secret" "state_dsn" { # full SQLAlchemy DSN, injected as CASE_DB_URL / DECISION_DB_URL; versions are added out of band
   secret_id = "p2p-state-dsn"
   replication { auto {} }
+  labels = { rotation = "dual-user", managed-versions = "out-of-band" }
 }
-resource "google_secret_manager_secret_version" "state_dsn" {
-  secret      = google_secret_manager_secret.state_dsn.id
-  secret_data = "postgresql+psycopg://p2p:${random_password.db.result}@/p2p?host=/cloudsql/${google_sql_database_instance.state.connection_name}"
+resource "google_secret_manager_secret_iam_member" "dsn_provisioner" {
+  for_each  = toset(var.secret_provisioners)
+  secret_id = google_secret_manager_secret.state_dsn.id
+  role      = "roles/secretmanager.secretVersionManager" # add / disable / destroy versions; not read them
+  member    = each.value
 }
 resource "google_secret_manager_secret_iam_member" "dsn_access" {
   for_each  = toset(["case", "gateway", "scoring"])
@@ -241,7 +269,7 @@ resource "google_secret_manager_secret_iam_member" "dsn_access" {
 
 # ── Cloud Run services ──────────────────────────────────────────────────────────────────────────────
 resource "google_cloud_run_v2_service" "svc" {
-  for_each = local.services
+  for_each = local.deployed_services
   name     = each.key
   location = var.region
   # Only the gateway (ERP) and the console (operators, via IAP) sit behind a load balancer; everything else is reachable from inside the VPC only.
@@ -390,7 +418,6 @@ resource "google_cloud_run_v2_service" "svc" {
       }
     }
   }
-  depends_on = [google_secret_manager_secret_version.state_dsn]
 }
 
 # Per-caller invocation: a service account may call only the services listed for it in local.callers. No public principal is bound
@@ -403,14 +430,16 @@ resource "google_cloud_run_v2_service_iam_member" "invoker" {
   member   = "serviceAccount:${local.service_accounts[each.value.caller]}"
 }
 resource "google_cloud_run_v2_service_iam_member" "iap_console" {
-  name     = google_cloud_run_v2_service.svc["case"].name
+  for_each = var.state_dsn_provisioned ? toset(["case"]) : toset([])
+  name     = google_cloud_run_v2_service.svc[each.key].name
   location = var.region
   role     = "roles/run.invoker"
   member   = "serviceAccount:service-${data.google_project.this.number}@gcp-sa-iap.iam.gserviceaccount.com"
 }
 
-output "gateway_url" { value = google_cloud_run_v2_service.svc["gateway"].uri }
-output "console_url" { value = google_cloud_run_v2_service.svc["case"].uri }
+output "gateway_url" { value = try(google_cloud_run_v2_service.svc["gateway"].uri, null) }
+output "console_url" { value = try(google_cloud_run_v2_service.svc["case"].uri, null) }
+output "audit_bucket_retention" { value = google_storage_bucket.audit.labels["retention"] }
 
 # ── model drift monitoring ──────────────────────────────────────────────────────
 # The scoring service runs its own lease-guarded schedule (DRIFT_INTERVAL_SEC), so monitoring does not depend on anything below. These two resources add an external
