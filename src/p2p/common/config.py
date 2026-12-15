@@ -92,6 +92,13 @@ class Settings(BaseSettings):
     AUDIT_BQ_TABLE: str = ""  # project.dataset.table, optional analytics sink
 
     # ── audit outbox (decisions and dispositions are only final once the ledger has acknowledged them) ──
+    IDEMPOTENCY_LEASE_SEC: float = 60.0  # how long one gateway instance may hold the claim on an invoice before another may take it over
+    IDEMPOTENCY_WAIT_SEC: float = 30.0  # a concurrent duplicate waits this long for the owner's decision before answering 503 PROCESSING (retryable)
+    INVESTIGATION_LEASE_SEC: float = 180.0  # a worker that stops renewing for this long (killed, scaled down) loses the job to another instance
+    INVESTIGATION_MAX_ATTEMPTS: int = 5  # then the job is dead-lettered, the case is flagged INVESTIGATION_FAILED and an operator can requeue it
+    INVESTIGATION_BACKOFF_SEC: float = 2.0  # exponential: 2, 4, 8, 16 … (capped at 5 min)
+    INVESTIGATION_POLL_SEC: float = 2.0
+    INVESTIGATION_CONCURRENCY: int = 4
     AUDIT_OUTBOX_INTERVAL_SEC: float = 5.0  # dispatcher / reconciliation cadence
     AUDIT_OUTBOX_ALERT_SEC: float = 300.0  # an unacknowledged event older than this is reported as stuck (log + gauge + /health)
 

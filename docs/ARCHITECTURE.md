@@ -98,6 +98,22 @@ Data note: `PurchaseOrder.second_approved_by` is a new optional field. Records i
 - **Single writer preserved.** Only the audit service appends; callers only submit events.
 - **Production sink.** `ENV=staging|prod` refuses to start unless `AUDIT_SINK=gcs` with a bucket. Terraform `environment` (default `prod`) makes the plan fail unless `lock_audit_retention=true` and retention ≥ `min_audit_retention_days` (7 years). Note: the Terraform change has not been run through `terraform validate` here (no binary available); review the plan.
 
+## 4d. Idempotency and the Tier-3 queue
+The gateway's idempotency is a database state machine, not a cache (`services/gateway/jobs.py`, tables `invoice_requests` and `investigation_jobs` in the shared Cloud SQL database, next to the audit outbox):
+
+```
+invoice:  (none) ─claim─▶ PROCESSING(owner, lease) ─decide─▶ DECIDED          job:  PENDING ─claim(lease)─▶ RUNNING ─▶ SUCCEEDED
+                              │ lease expires → another replica takes over            ▲  └─ fail → back-off → PENDING        └─ attempts exhausted → DEAD (dead letter)
+                              └ owner that lost its lease cannot commit                └───────────── operator requeue ────────────────┘
+```
+* **Claim**: one `INSERT … ON CONFLICT DO NOTHING … RETURNING` on the invoice's primary key. Of N concurrent requests on any number of replicas exactly one becomes the owner; the others poll for `DECIDED` and return the owner's decision (or 503 `PROCESSING`, retryable, after `IDEMPOTENCY_WAIT_SEC`). If the owner dies, its lease (`IDEMPOTENCY_LEASE_SEC`) lapses and one waiter takes over (compare-and-set).
+* **Decide**: a compare-and-set on `(owner, PROCESSING)` that, in the same transaction, stores the decision, enqueues the audit event and inserts the investigation job (unique per invoice). A crash leaves either nothing (the claim expires and is redone; case creation is idempotent per invoice) or all three.
+* **Investigation queue**: durable rows, claimed with a lease by whichever replica's worker polls first (`INVESTIGATION_POLL_SEC`, woken immediately after a decision). A killed worker simply stops holding the lease; another replica resumes the job. Failures retry with exponential back-off up to `INVESTIGATION_MAX_ATTEMPTS`, then the job is **dead-lettered**: the case is flagged `INVESTIGATION_FAILED`, an `INVESTIGATION_FAILED` audit event is written, `/health` reports `degraded`, and `POST /v1/investigations/{case_id}/requeue` (approver/administrator) restarts it. A worker that dies on its final attempt is dead-lettered rather than retried forever.
+* **Idempotent stages**: the dossier attach is first-write-wins in the case service; a retry first checks whether the dossier already exists and skips the (paid) investigation if so; audit events use deterministic ids (`CASE_DOSSIER_COMPILED:<case>`, `INVESTIGATION_FAILED:<case>:<generation>`), so duplicate delivery produces no second dossier and no second ledger block. Case creation is race-safe (unique `invoice_id`; the loser returns the winner's case).
+* **Observability**: `GET /v1/investigations` (state, attempts, last error, dossier reference), `/v1/pending`, Prometheus `p2p_investigation_jobs{state}` and `p2p_investigation_oldest_pending_seconds`. Replays of `/v1/evaluate` return the current job status in `investigation`.
+* **Why not Cloud Tasks / Pub/Sub?** The queue lives in the database the decision already commits to, which is what makes "decision + audit event + job" atomic without a distributed transaction; the lease/ack/retry/dead-letter semantics are the same ones a broker gives. Moving dispatch to Cloud Tasks later only changes who calls `claim_due`; the job table stays the source of truth. Cloud Run gateways run with CPU always allocated (and `min=1`) so workers keep running between requests.
+* Tests: `tests/unit/test_idempotency_queue.py` (SQLite and PostgreSQL: 50-way claim race over three store instances, lease takeover, zombie owner, retry/back-off/dead-letter/requeue, poison pill, duplicate delivery) and `tests/e2e/test_ha_postgres.py` (real stack on PostgreSQL + three gateway processes: 50 concurrent requests → one decision, one case, one job, one dossier, one audit block each; SIGKILL of the replica running an investigation → another replica completes it).
+
 ## 5. ML notes
 
 - Temporal split 65/15/20 after a 90-day history warm-up; Tier 2 is trained and scored only on invoices that pass a complete Tier 1 (not blocked, no rule error).

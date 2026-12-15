@@ -18,6 +18,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import JSON, DateTime, Float, String, create_engine, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from p2p.common.config import get_settings
@@ -58,7 +59,7 @@ class CaseRow(Base):
     accepted_recommendation: Mapped[int | None] = mapped_column(nullable=True)
 
 
-ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$"  # identifiers are opaque tokens, never markup (defence in depth; the console also renders them as text)
+ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,31}$"  # identifiers are opaque tokens, never markup (defence in depth; the console also renders them as text)
 
 
 class NewCase(BaseModel):
@@ -84,7 +85,9 @@ async def lifespan(app: FastAPI):
     validate_runtime("case")
     s = get_settings()
     s.DATA_DIR.mkdir(parents=True, exist_ok=True)
-    app.state.engine = create_engine(os.getenv("CASE_DB_URL", s.case_db_url), connect_args={"check_same_thread": False} if "sqlite" in s.case_db_url else {})
+    url = os.getenv("CASE_DB_URL", s.case_db_url)  # decide SQLite-only options from the URL actually used (a PostgreSQL DSN rejects check_same_thread)
+    app.state.engine = (create_engine(url, connect_args={"check_same_thread": False, "timeout": 30}, pool_pre_ping=True) if url.startswith("sqlite")
+                        else create_engine(url, pool_pre_ping=True, pool_size=10, max_overflow=20))
     Base.metadata.create_all(app.state.engine)
     app.state.outbox = AuditOutbox(app.state.engine, "case")
     app.state.client = http_client()
@@ -118,28 +121,57 @@ def health() -> dict:
 
 @app.post("/v1/cases")
 def create_case(n: NewCase) -> dict:
+    """Idempotent and race-safe per invoice: the unique constraint decides, and the loser of a concurrent create returns the winner's case."""
     with db() as s:
         row = s.scalar(select(CaseRow).where(CaseRow.invoice_id == n.invoice_id))
-        if row:  # idempotent on invoice
+        if row:
             return to_dict(row, full=False)
         row = CaseRow(case_id=f"CASE-{now().year}-{uuid.uuid4().hex[:6].upper()}", invoice_id=n.invoice_id, vendor_id=n.vendor_id, amount=n.amount,
                       route=n.scoring.route.value, status=CaseStatus.INVESTIGATING.value, scoring=n.scoring.model_dump(mode="json"), created_at=now())
         s.add(row)
-        s.commit()
+        try:
+            s.commit()
+        except IntegrityError:  # a concurrent create for the same invoice committed first
+            s.rollback()
+            existing = s.scalar(select(CaseRow).where(CaseRow.invoice_id == n.invoice_id))
+            if existing is None:
+                raise
+            return to_dict(existing, full=False)
         return to_dict(row, full=False)
 
 
 @app.put("/v1/cases/{case_id}/dossier")
 def attach_dossier(case_id: str, dossier: CaseDossier) -> dict:
+    """First write wins: a duplicate delivery of the investigation result (retry, redelivery, a second worker) changes nothing."""
     with db() as s:
-        row = s.get(CaseRow, case_id)
+        row = s.get(CaseRow, case_id, with_for_update=True)
         if not row:
             raise HTTPException(404, "case not found")
+        if row.dossier is not None:
+            return {**to_dict(row, full=False), "duplicate": True}
         row.dossier, row.recommended_action = dossier.model_dump(mode="json", by_alias=True), dossier.recommended_action.value
         row.dossier_at = now()
-        if row.status == CaseStatus.INVESTIGATING.value:
+        if row.status in (CaseStatus.INVESTIGATING.value, CaseStatus.INVESTIGATION_FAILED.value):
             row.status = CaseStatus.PENDING_REVIEW.value
         s.commit()
+        return {**to_dict(row, full=False), "duplicate": False}
+
+
+class InvestigationFlag(BaseModel):
+    status: str = Field(pattern=r"^(INVESTIGATING|INVESTIGATION_FAILED)$")
+    error: str | None = Field(default=None, max_length=2000)
+
+
+@app.put("/v1/cases/{case_id}/investigation")
+def flag_investigation(case_id: str, f: InvestigationFlag) -> dict:
+    """The gateway's queue reports a dead-lettered job (INVESTIGATION_FAILED) or its recovery (INVESTIGATING). Never touches a case that already has a dossier."""
+    with db() as s:
+        row = s.get(CaseRow, case_id, with_for_update=True)
+        if not row:
+            raise HTTPException(404, "case not found")
+        if row.dossier is None and row.status in (CaseStatus.INVESTIGATING.value, CaseStatus.INVESTIGATION_FAILED.value):
+            row.status = f.status
+            s.commit()
         return to_dict(row, full=False)
 
 

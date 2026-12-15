@@ -290,8 +290,8 @@ def stack(env, world, by_type, engine, tmp_path, monkeypatch):
     from p2p.services.case.app import app as case_app
     from p2p.services.scoring.app import app as scoring_app
 
-    async def stub_investigation(case_id, sc):  # Tier 3 itself is covered elsewhere; here only its audit trail matters
-        await gw._audit("CASE_DOSSIER_COMPILED", case_id, {"action": "HOLD_PAYMENT", "evidence": 3})
+    async def stub_investigation(req):  # Tier 3 itself is covered elsewhere; here only the audit trail around it matters
+        return CaseDossier.model_validate(_dossier(req.case_id, req.scoring))
     monkeypatch.setattr(gw, "_investigate", stub_investigation)
     with _Server(scoring_app) as sc_srv, _Server(case_app) as case_srv:
         monkeypatch.setenv("SCORING_URL", sc_srv.url)
