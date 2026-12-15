@@ -78,6 +78,6 @@ jobs:
           python -m p2p.data.synthetic && python -m p2p.ml.train && python -m p2p.rag.ingest
           python -m p2p.stack up
           mkdir -p reports && python -m p2p.llmops.benchmark --fraud 20 --legit 30 --investigation-timeout 900 --out reports/EVAL_REPORT_ollama.md
-      - uses: actions/upload-artifact@v4.6.2
+      - uses: actions/upload-artifact@v7.0.2
         if: always()
         with: { name: ollama-benchmark, path: reports/, retention-days: 14 }

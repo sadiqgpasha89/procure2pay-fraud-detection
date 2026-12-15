@@ -47,7 +47,7 @@ jobs:
         if: always()
         # The only allowed skip is the terraform-binary test: the `terraform` job runs fmt + validate for real.
         run: python deploy/scripts/ci_gate.py report reports/unit.xml --min-tests 280 --allow-skip test_terraform_validates_when_available | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4.6.2
+      - uses: actions/upload-artifact@v7.0.2
         if: always()
         with: { name: unit-test-report, path: reports/, retention-days: 14 }
 
@@ -75,7 +75,7 @@ jobs:
         run: |
           mkdir -p reports/logs && cp -r data/runtime/run/. reports/logs/ 2>/dev/null || true
           find reports -type f \( -name '*.log' -o -name '*.xml' \) -print0 | xargs -0 -r python deploy/scripts/tf_guard.py scan
-      - uses: actions/upload-artifact@v4.6.2
+      - uses: actions/upload-artifact@v7.0.2
         if: always()
         with: { name: e2e-test-report, path: reports/, retention-days: 14 }
 
@@ -118,7 +118,7 @@ jobs:
           cp ci-data/models/*/model_card.json reports/ 2>/dev/null || true
           mkdir -p reports/logs && cp -r ci-data/run/. reports/logs/ 2>/dev/null || true
           find reports -type f -print0 | xargs -0 -r python deploy/scripts/tf_guard.py scan
-      - uses: actions/upload-artifact@v4.6.2
+      - uses: actions/upload-artifact@v7.0.2
         if: always()
         with: { name: benchmark-report-and-model-card, path: reports/, retention-days: 30 }
 
