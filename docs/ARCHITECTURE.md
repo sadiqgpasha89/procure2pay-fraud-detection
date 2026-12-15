@@ -125,6 +125,32 @@ Every amount comparison, every feature and every approval limit is evaluated in 
 * **The rate feed is external.** The shipped `fx_rates.json` is a deterministic synthetic reference table (source `SYNTH-REFERENCE`) so the demo and tests run offline; production must point `FX_RATES_PATH` at the treasury-approved table (or replace `FxRates.load`). That feed, and the approved currency list and DOA table, are business decisions this repository cannot make.
 * Tests: `tests/unit/test_currency.py` (same-currency, cross-currency, missing/stale/unsupported FX, raw-number trap, dual-approval boundaries in USD and EUR, rate change across the invoice date, per-entity limits, split-invoice in base currency, audit payload, training/online parity, ERP evidence), plus the Tier-1 suite and a browser test for the amount line.
 
+## 4f. Model drift: monitoring, response policy and promotion control
+Drift is enforced by the running decision service, not reported after the fact (`ml/drift_monitor.py`, `ml/governance.py`).
+
+```
+scoring instance ──record every feature vector──▶ feature_observations ─┐
+                                                                        ▼
+ scheduler (lease: exactly one instance per interval) ─▶ evaluate(window vs the exact bundle's training baseline) ─▶ drift_evaluations ──▶ every instance's DriftGate
+                                                                        │ PSI + Wasserstein per feature, schema / missing-value / coverage checks            (cached DRIFT_STATE_TTL_SEC)
+                                                                        └▶ drift_alerts + ERROR log + optional webhook + Prometheus gauges
+```
+* **State is shared, not local.** Verdicts live in the case database (`CASE_DB_URL`). Every instance reads the latest verdict for its model version, so all instances agree and a restart loses nothing. The schedule is a database lease per model version: every instance ticks (`DRIFT_TICK_SEC`), exactly one wins each `DRIFT_INTERVAL_SEC`; a failed run is retried after five minutes. `POST /v1/drift/evaluate` (identity `ops`; Cloud Scheduler) runs one on demand.
+* **Response policy** (`drift-policy-1+<hash of its parameters>`, recorded on every decision and audit event). Only `Route.APPROVE` can be changed, only towards a human: Tier-1 blocks and Tier-2 investigations are never relaxed.
+
+  | state | what drives it | response |
+  |---|---|---|
+  | `STABLE`, `INSUFFICIENT_DATA` (< `DRIFT_MIN_SAMPLES`), `UNEVALUATED` | all PSI < 0.10 / no verdict possible yet | normal routing |
+  | `MARGINAL_SHIFT` | max PSI 0.10–0.25, or observation coverage < `DRIFT_MIN_COVERAGE` | alert; a deterministic `DRIFT_MARGINAL_REVIEW_FRACTION` of would-be auto-approvals goes to an analyst (shadow review) |
+  | `SEVERE_DRIFT` | max PSI ≥ 0.25, a feature-schema change, a feature missing/non-finite in > `DRIFT_MAX_MISSING_RATE` of observations, or no observations at all | alert; **model-driven auto-approval is disabled** (every approval becomes an investigation) |
+  | `MONITOR_STALE`, `MONITOR_UNAVAILABLE` | the last verdict is older than `DRIFT_STATE_MAX_AGE_SEC`, or the state was never readable | treated as severe (fail closed) |
+
+  The PSI thresholds are constants, not settings. Independently of any verdict, a single vector with a missing/extra feature or a non-finite value is never auto-approved.
+* **Alerts** carry model version, affected features (PSI, Wasserstein, sample size), sample size and window start/end; they are stored (operator console, `GET /v1/drift`), logged at ERROR (`drift_alert`, picked up by the Terraform log metric and alert policy) and POSTed to `DRIFT_ALERT_WEBHOOK_URL` if set. Metrics: `p2p_drift_status`, `p2p_drift_psi`, `p2p_drift_max_psi`, `p2p_drift_sample_size`, `p2p_drift_last_evaluation_timestamp_seconds`, `p2p_drift_quality_issues`, `p2p_drift_gate_total`, `p2p_drift_observation_errors_total`.
+* **Promotion needs a human.** A training run registers a `CANDIDATE` in `model_registry` and does not write `current`. In staging/prod the scorer loads only the entry a person with the `risk_owner` role approved (`POST /v1/models/<id>/approve`, with a written rationale); the creator of a candidate can never approve it (four eyes), the decision and its audit event commit in one transaction, and scoring instances switch within one tick. Thresholds (`tau1`/`tau2`) are part of the release: a recalibration is `POST /v1/models/thresholds`, a candidate like any other, and the `TAU_*` settings do not apply in staging/prod. `ENV=dev` promotes itself so the local demo works.
+* **Regression fixture.** `tests/fixtures/eval_report_drift.json` records the SEVERE_DRIFT the committed evaluation report already shows (max PSI 0.427, `approver_concentration`); the test replays that profile through the production path and asserts no auto-approval, and fails if the report and the fixture diverge.
+* **What this does not do.** It does not retrain by itself, and "shadow review" means a human looks at a sample of approvals; measuring their outcome against the model is the analyst process, not code here. The shipped model is trained on synthetic data, which is why the committed report already shows severe drift on its own held-out period.
+
 ## 5. ML notes
 
 - Temporal split 65/15/20 after a 90-day history warm-up; Tier 2 is trained and scored only on invoices that pass a complete Tier 1 (not blocked, no rule error).

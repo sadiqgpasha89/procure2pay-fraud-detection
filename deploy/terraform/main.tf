@@ -210,7 +210,7 @@ resource "google_sql_database" "p2p" {
   instance = google_sql_database_instance.state.name
 }
 resource "google_project_iam_member" "sql_client" {
-  for_each = toset(["case", "gateway"])
+  for_each = toset(["case", "gateway", "scoring"]) # scoring keeps the model-governance state (observations, drift verdicts, model registry) in the case database
   project  = var.project_id
   role     = "roles/cloudsql.client"
   member   = "serviceAccount:${google_service_account.svc[each.key].email}"
@@ -233,7 +233,7 @@ resource "google_secret_manager_secret_version" "state_dsn" {
   secret_data = "postgresql+psycopg://p2p:${random_password.db.result}@/p2p?host=/cloudsql/${google_sql_database_instance.state.connection_name}"
 }
 resource "google_secret_manager_secret_iam_member" "dsn_access" {
-  for_each  = toset(["case", "gateway"])
+  for_each  = toset(["case", "gateway", "scoring"])
   secret_id = google_secret_manager_secret.state_dsn.id
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.svc[each.key].email}"
@@ -262,11 +262,11 @@ resource "google_cloud_run_v2_service" "svc" {
       image = local.image
       args  = [each.key]
       ports { container_port = each.value.port }
-      # gateway and case run background workers (investigation queue, audit outbox): CPU must stay allocated between requests, otherwise Cloud Run throttles
-      # them to ~0 once a response has been sent and queued work only advances when the next request happens to arrive.
+      # gateway and case run background workers (investigation queue, audit outbox) and scoring runs the drift schedule: CPU must stay allocated between requests,
+      # otherwise Cloud Run throttles them to ~0 once a response has been sent and queued work only advances when the next request happens to arrive.
       resources {
         limits   = { cpu = "1", memory = each.value.vertex ? "1Gi" : "512Mi" }
-        cpu_idle = !contains(["gateway", "case"], each.key)
+        cpu_idle = !contains(["gateway", "case", "scoring"], each.key)
       }
       env {
         name  = "PORT"
@@ -309,7 +309,7 @@ resource "google_cloud_run_v2_service" "svc" {
         value = "/data"
       }
       dynamic "env" {
-        for_each = contains(["case", "gateway"], each.key) ? ["CASE_DB_URL", "DECISION_DB_URL"] : []
+        for_each = contains(["case", "gateway", "scoring"], each.key) ? ["CASE_DB_URL", "DECISION_DB_URL"] : []
         content {
           name = env.value
           value_source {
@@ -358,7 +358,7 @@ resource "google_cloud_run_v2_service" "svc" {
         value = var.operator_roles_json
       }
       dynamic "volume_mounts" {
-        for_each = contains(["case", "gateway"], each.key) ? [1] : []
+        for_each = contains(["case", "gateway", "scoring"], each.key) ? [1] : []
         content {
           name       = "cloudsql"
           mount_path = "/cloudsql"
@@ -373,7 +373,7 @@ resource "google_cloud_run_v2_service" "svc" {
       }
     }
     dynamic "volumes" {
-      for_each = contains(["case", "gateway"], each.key) ? [1] : []
+      for_each = contains(["case", "gateway", "scoring"], each.key) ? [1] : []
       content {
         name = "cloudsql"
         cloud_sql_instance { instances = [google_sql_database_instance.state.connection_name] }
@@ -411,3 +411,66 @@ resource "google_cloud_run_v2_service_iam_member" "iap_console" {
 
 output "gateway_url" { value = google_cloud_run_v2_service.svc["gateway"].uri }
 output "console_url" { value = google_cloud_run_v2_service.svc["case"].uri }
+
+# ── model drift monitoring ──────────────────────────────────────────────────────
+# The scoring service runs its own lease-guarded schedule (DRIFT_INTERVAL_SEC), so monitoring does not depend on anything below. These two resources add an external
+# trigger (a second, independent clock) and a page when the monitor reports drift. Alerts are structured log entries (message "drift_alert") carrying the model
+# version, features with PSI, sample size and time window.
+resource "google_cloud_scheduler_job" "drift_evaluate" {
+  count       = var.ops_service_account != "" ? 1 : 0
+  name        = "p2p-drift-evaluate"
+  region      = var.region
+  schedule    = var.drift_schedule
+  time_zone   = "Etc/UTC"
+  description = "Runs the model drift evaluation on the scoring service (idempotent: it only appends an evaluation)."
+  http_target {
+    http_method = "POST"
+    uri         = "${local.urls["scoring"]}/v1/drift/evaluate"
+    oidc_token {
+      service_account_email = var.ops_service_account
+      audience              = local.urls["scoring"]
+    }
+  }
+}
+variable "drift_schedule" {
+  type        = string
+  default     = "17 3 * * *"
+  description = "Cron (UTC) for the external drift-evaluation trigger."
+}
+variable "alert_notification_channels" {
+  type        = list(string)
+  default     = []
+  description = "Cloud Monitoring notification channel ids that receive drift alerts."
+}
+resource "google_logging_metric" "drift_alert" {
+  name        = "p2p_drift_alert"
+  description = "Drift alerts raised by the scoring service's drift monitor"
+  filter      = "resource.type=\"cloud_run_revision\" AND jsonPayload.message=\"drift_alert\""
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "INT64"
+    labels {
+      key        = "severity"
+      value_type = "STRING"
+    }
+  }
+  label_extractors = { "severity" = "EXTRACT(jsonPayload.severity)" }
+}
+resource "google_monitoring_alert_policy" "drift" {
+  display_name          = "p2p model drift"
+  combiner              = "OR"
+  notification_channels = var.alert_notification_channels
+  conditions {
+    display_name = "drift alert raised"
+    condition_threshold {
+      filter          = "metric.type=\"logging.googleapis.com/user/${google_logging_metric.drift_alert.name}\" AND resource.type=\"cloud_run_revision\""
+      comparison      = "COMPARISON_GT"
+      threshold_value = 0
+      duration        = "0s"
+      aggregations {
+        alignment_period   = "300s"
+        per_series_aligner = "ALIGN_SUM"
+      }
+    }
+  }
+}

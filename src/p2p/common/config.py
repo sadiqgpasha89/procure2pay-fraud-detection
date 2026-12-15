@@ -105,6 +105,18 @@ class Settings(BaseSettings):
     INVESTIGATION_BACKOFF_SEC: float = 2.0  # exponential: 2, 4, 8, 16 … (capped at 5 min)
     INVESTIGATION_POLL_SEC: float = 2.0
     INVESTIGATION_CONCURRENCY: int = 4
+    # ── model drift monitoring (see p2p.ml.drift_monitor): PSI >= 0.25 disables model-driven auto-approval until a human re-qualifies the model ──
+    DRIFT_INTERVAL_SEC: float = 86400.0  # one evaluation per interval, run by whichever scoring instance claims it (a lease in the database)
+    DRIFT_TICK_SEC: float = 30.0  # how often an instance checks whether an evaluation is due
+    DRIFT_WINDOW_HOURS: float = 168.0  # recent production feature vectors compared with the bundle's training baseline
+    DRIFT_MIN_SAMPLES: int = 200  # fewer observations than this in the window: INSUFFICIENT_DATA (no drift verdict, quality checks still run)
+    DRIFT_MAX_SAMPLES: int = 5000
+    DRIFT_MAX_MISSING_RATE: float = 0.02  # a feature missing/NaN in more than this share of observations is a data-quality failure (treated as severe)
+    DRIFT_MIN_COVERAGE: float = 0.9  # observations / decided invoices below this = the observation feed is losing data (marginal; none at all = severe)
+    DRIFT_MARGINAL_REVIEW_FRACTION: float = 0.10  # MARGINAL_SHIFT: this deterministic share of would-be auto-approvals goes to a human as a shadow review
+    DRIFT_STATE_TTL_SEC: float = 5.0  # how long a scoring instance caches the shared drift state
+    DRIFT_STATE_MAX_AGE_SEC: float = 259200.0  # a drift state older than this means the monitor stopped: auto-approval is disabled (fail closed)
+    DRIFT_ALERT_WEBHOOK_URL: str = ""  # optional: POST the alert JSON here (https in staging/prod); alerts are always logged at ERROR and stored
     AUDIT_OUTBOX_INTERVAL_SEC: float = 5.0  # dispatcher / reconciliation cadence
     AUDIT_OUTBOX_ALERT_SEC: float = 300.0  # an unacknowledged event older than this is reported as stuck (log + gauge + /health)
 
@@ -137,6 +149,12 @@ class Settings(BaseSettings):
             errs.append("OPERATOR_AUTH=jwt requires OPERATOR_PUBLIC_KEY, OPERATOR_ISSUER and OPERATOR_AUDIENCE")
         if self.OPERATOR_AUTH == "iap" and not self.IAP_AUDIENCE:
             errs.append("OPERATOR_AUTH=iap requires IAP_AUDIENCE")
+        if self.DRIFT_STATE_MAX_AGE_SEC < 2 * self.DRIFT_INTERVAL_SEC:
+            errs.append("DRIFT_STATE_MAX_AGE_SEC must be at least twice DRIFT_INTERVAL_SEC (otherwise a healthy monitor would look stale)")
+        if not 0.0 <= self.DRIFT_MARGINAL_REVIEW_FRACTION <= 1.0:
+            errs.append("DRIFT_MARGINAL_REVIEW_FRACTION must be between 0 and 1")
+        if shared_env and self.DRIFT_ALERT_WEBHOOK_URL and not self.DRIFT_ALERT_WEBHOOK_URL.startswith("https://"):
+            errs.append("DRIFT_ALERT_WEBHOOK_URL must be https")
         try:
             self.doa_policy  # parse now: a bad or wrongly-denominated approval-limit policy must stop the service, not surface mid-payment-run
         except Exception as exc:  # noqa: BLE001

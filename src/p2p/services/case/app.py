@@ -26,6 +26,9 @@ from p2p.common.identity import IdentityMiddleware, principal_of, validate_runti
 from p2p.common.models import CaseDossier, CaseStatus, Disposition, ScoringResult
 from p2p.common.ops import SecurityHeadersMiddleware, configure_logging, http_client, metrics_endpoint
 from p2p.common.outbox import AuditOutbox, OutboxDispatcher
+from p2p.ml.drift_monitor import DriftGate, DriftPolicy
+from p2p.ml.governance import GovernanceError, GovernanceStore
+from p2p.ml.scorer import resolve_release
 
 INVESTIGATOR_HOURS_PER_FALSE_POSITIVE = 0.75
 BLENDED_HOURLY_RATE = 85.0
@@ -90,6 +93,7 @@ async def lifespan(app: FastAPI):
                         else create_engine(url, pool_pre_ping=True, pool_size=10, max_overflow=20))
     Base.metadata.create_all(app.state.engine)
     app.state.outbox = AuditOutbox(app.state.engine, "case")
+    app.state.gov = GovernanceStore(app.state.engine)  # model registry, drift state and alerts live in this database; approvals and their audit events commit together
     app.state.client = http_client()
     app.state.dispatcher = OutboxDispatcher(app.state.outbox, lambda: get_settings().AUDIT_URL, lambda: app.state.client, on_published=_on_published,
                                             interval=s.AUDIT_OUTBOX_INTERVAL_SEC, stuck_after_sec=s.AUDIT_OUTBOX_ALERT_SEC)
@@ -304,6 +308,92 @@ def metrics() -> dict:
         "median_synthesis_latency_sec": round(statistics.median(synth), 2) if synth else None,
         "precision_of_escalations": round(len(fraud) / (len(fraud) + len(fp)), 3) if fraud or fp else None,
     }
+
+
+# ── model health and governance (operator dashboard + risk-owner approvals) ────────────────────────────────────────────────
+def _production_model() -> tuple[str | None, str | None]:
+    try:
+        v, _, _, entry = resolve_release(get_settings().model_dir, app.state.gov)
+        return v, entry
+    except Exception:  # noqa: BLE001 - no model promoted (governed env) or no model files yet
+        return None, None
+
+
+@app.get("/v1/drift")
+def drift_dashboard() -> dict:
+    """Drift status of the model in production, as every scoring instance applies it: state and policy action, per-feature PSI/Wasserstein, quality checks, history, alerts."""
+    gov: GovernanceStore = app.state.gov
+    mv, entry = _production_model()
+    policy = DriftPolicy.from_settings()
+    if mv is None:
+        return {"model_version": None, "release": None, "state": None, "policy_version": policy.version, "history": [], "alerts": gov.alerts(10)}
+    state = DriftGate(gov, mv, policy, []).state(force=True)
+    ev = gov.latest_evaluation(mv)
+    return {"model_version": mv, "release": entry, "policy_version": policy.version, "state": state.model_dump(),
+            "evaluation": ev, "history": [{k: e[k] for k in ("evaluated_at", "state", "max_psi", "sample_size")} for e in gov.evaluations(mv, 15)],
+            "alerts": gov.alerts(10, mv)}
+
+
+@app.get("/v1/models")
+def models() -> dict:
+    gov: GovernanceStore = app.state.gov
+    a = gov.active()
+    return {"active": a.__dict__ if a else None, "entries": gov.entries(30)}
+
+
+class Thresholds(BaseModel):
+    tau1: float
+    tau2: float
+    rationale: str = Field(min_length=1, max_length=2000)
+
+
+class ModelDecision(BaseModel):
+    rationale: str = Field(min_length=1, max_length=2000)
+
+
+def _human(request: Request):
+    me = principal_of(request)
+    if me.is_service:
+        raise HTTPException(403, "model governance decisions are made by people: a service identity cannot make one")
+    return me
+
+
+@app.post("/v1/models/thresholds")
+def propose_thresholds(t: Thresholds, request: Request) -> dict:
+    """Recalibrated thresholds are a candidate like a new model: they change nothing until a risk owner (a different person) approves them."""
+    me = _human(request)
+    try:
+        return app.state.gov.propose_thresholds(t.tau1, t.tau2, me.id, {"rationale": t.rationale})
+    except GovernanceError as exc:
+        raise HTTPException(exc.status, exc.detail) from exc
+
+
+async def _decide_model(entry_id: str, approve: bool, d: ModelDecision, request: Request) -> dict:
+    me = _human(request)
+    gov: GovernanceStore = app.state.gov
+    verb = "APPROVED" if approve else "REJECTED"
+    event_id = f"MODEL_{verb}:{entry_id}"
+
+    def audit(conn, entry: dict) -> None:  # same transaction as the status change
+        app.state.outbox.enqueue(conn, f"MODEL_PROMOTION_{verb}", entry["bundle_version"], {
+            "entry_id": entry["entry_id"], "kind": entry["kind"], "tau1": entry["tau1"], "tau2": entry["tau2"], "created_by": entry["created_by"],
+            "rationale": entry["rationale"], "evidence": entry["evidence"]}, actor=me.id, event_id=event_id)
+    try:
+        out = gov.decide(entry_id, approve, me.id, d.rationale, audit)
+    except GovernanceError as exc:
+        raise HTTPException(exc.status, exc.detail) from exc
+    await app.state.dispatcher.publish_now(event_id)
+    return {**out, "note": "scoring instances switch to this release within one DRIFT_TICK_SEC" if approve else "rejected"}
+
+
+@app.post("/v1/models/{entry_id}/approve")
+async def approve_model(entry_id: str, d: ModelDecision, request: Request) -> dict:
+    return await _decide_model(entry_id, True, d, request)
+
+
+@app.post("/v1/models/{entry_id}/reject")
+async def reject_model(entry_id: str, d: ModelDecision, request: Request) -> dict:
+    return await _decide_model(entry_id, False, d, request)
 
 
 STATIC = Path(__file__).parent / "static"

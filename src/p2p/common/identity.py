@@ -40,7 +40,7 @@ log = structlog.get_logger(__name__)
 INTERNAL_SERVICES = ("gateway", "scoring", "case", "audit", "mcp-erp", "mcp-graph", "mcp-knowledge", "investigator", "graph-analyst", "doc-auditor")
 EXTERNAL_CALLERS = ("erp", "ops")  # the ERP / payment run calling the gateway; operations tooling (benchmark, reconciliation jobs)
 ALL_SERVICES = INTERNAL_SERVICES + EXTERNAL_CALLERS
-ROLES = ("analyst", "investigator", "approver", "auditor", "administrator")
+ROLES = ("analyst", "investigator", "approver", "auditor", "administrator", "risk_owner")  # risk_owner: signs off model promotions and threshold changes
 OPEN_PATHS = ("/health", "/metrics", "/.well-known/")  # probes, scrapes and the public A2A agent card carry no data
 MAX_SERVICE_TOKEN_LIFETIME = 300  # seconds; a token that lives longer than this is rejected even if its signature is valid
 TOKEN_TTL = 60
@@ -88,7 +88,7 @@ def _r(methods: str, pattern: str, services: str = "", roles: str = "") -> Rule:
     return Rule(methods, pattern, frozenset(services.split()), frozenset(roles.split()))
 
 
-_READ = "analyst investigator approver auditor administrator"
+_READ = "analyst investigator approver auditor administrator risk_owner"
 POLICY: dict[str, list[Rule]] = {
     "audit": [
         _r("POST", r"/v1/entries", "gateway case"),  # the ONLY write path into the forensic ledger
@@ -96,7 +96,8 @@ POLICY: dict[str, list[Rule]] = {
     ],
     "scoring": [
         _r("POST", r"/v1/score", "gateway ops"),
-        _r("GET", r"/v1/model", "gateway ops", "auditor administrator"),
+        _r("GET", r"/v1/model|/v1/drift", "gateway ops", "auditor administrator"),
+        _r("POST", r"/v1/drift/evaluate", "ops"),  # the scheduler's identity; the in-process schedule needs no route
     ],
     "gateway": [
         _r("POST", r"/v1/evaluate", "erp ops"),
@@ -114,6 +115,9 @@ POLICY: dict[str, list[Rule]] = {
         _r("POST", r"/v1/cases/[^/]+/audit/retry", roles="investigator approver administrator"),
         _r("GET", r"/v1/audit/outbox", "ops", "auditor administrator"),
         _r("POST", r"/v1/audit/outbox/drain", "ops", "administrator"),
+        _r("GET", r"/v1/drift|/v1/models", "ops", _READ),
+        _r("POST", r"/v1/models/thresholds", roles="administrator risk_owner"),  # humans only: propose a recalibration (a risk owner other than the proposer approves)
+        _r("POST", r"/v1/models/[^/]+/(approve|reject)", roles="risk_owner"),  # humans only, risk owners only
     ],
     "mcp-erp": [_r("*", r"/mcp(/.*)?", "investigator doc-auditor")],
     "mcp-graph": [_r("*", r"/mcp(/.*)?", "investigator graph-analyst")],

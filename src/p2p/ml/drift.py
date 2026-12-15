@@ -1,7 +1,7 @@
 """ML drift monitoring (spec §8.1): PSI + Wasserstein per feature against the training baseline stored in the model bundle.
 
   PSI < 0.10 stable · 0.10–0.25 marginal (schedule shadow retrain) · ≥ 0.25 severe (alert, fall back to rules-heavy policy)
-In production run daily as a Cloud Run job reading the last N days of features from BigQuery and publishing to Cloud Monitoring.
+In production this is driven by `p2p.ml.drift_monitor` (scheduled evaluation, shared state, response policy); this module is the statistics.
 """
 from __future__ import annotations
 
@@ -32,8 +32,11 @@ def psi(baseline: dict, actual: np.ndarray, eps: float = 1e-4) -> float:
     return float(np.sum((a - e) * np.log(a / e)))
 
 
+MARGINAL_PSI, SEVERE_PSI = 0.10, 0.25  # fixed, not settings: a loosened threshold would be a silent change to a control
+
+
 def severity(value: float) -> str:
-    return "STABLE" if value < 0.10 else ("MARGINAL_SHIFT" if value < 0.25 else "SEVERE_DRIFT")
+    return "STABLE" if value < MARGINAL_PSI else ("MARGINAL_SHIFT" if value < SEVERE_PSI else "SEVERE_DRIFT")
 
 
 @dataclass
