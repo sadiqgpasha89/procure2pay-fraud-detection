@@ -28,7 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4.2.2
         with: { persist-credentials: false }
-      - uses: actions/setup-python@v5.6.0
+      - uses: actions/setup-python@v7.1.0
         with: { python-version: "${{ env.PYTHON_VERSION }}", cache: pip, cache-dependency-path: pyproject.toml }
       - name: Toolchain (PostgreSQL for the real-database tests, Chrome for the console XSS tests)
         run: |
@@ -58,7 +58,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4.2.2
         with: { persist-credentials: false }
-      - uses: actions/setup-python@v5.6.0
+      - uses: actions/setup-python@v7.1.0
         with: { python-version: "${{ env.PYTHON_VERSION }}", cache: pip, cache-dependency-path: pyproject.toml }
       - name: Toolchain
         run: |
@@ -89,7 +89,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4.2.2
         with: { persist-credentials: false }
-      - uses: actions/setup-python@v5.6.0
+      - uses: actions/setup-python@v7.1.0
         with: { python-version: "${{ env.PYTHON_VERSION }}", cache: pip, cache-dependency-path: pyproject.toml }
       - run: python -m pip install -e ".[dev,ollama]"
       - name: Deterministic synthetic bootstrap (seeded data, features, models, RAG index)
@@ -149,7 +149,7 @@ jobs:
         with: { persist-credentials: false }
       - uses: hashicorp/setup-terraform@v3.1.2
         with: { terraform_version: "1.9.8", terraform_wrapper: false }
-      - uses: actions/setup-python@v5.6.0
+      - uses: actions/setup-python@v7.1.0
         with: { python-version: "${{ env.PYTHON_VERSION }}" }
       - run: terraform fmt -check -recursive -diff
       - name: init without a backend or any credential
@@ -179,7 +179,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4.2.2
         with: { persist-credentials: false }
-      - uses: actions/setup-python@v5.6.0
+      - uses: actions/setup-python@v7.1.0
         with: { python-version: "${{ env.PYTHON_VERSION }}", cache: pip, cache-dependency-path: pyproject.toml }
       - run: python -m pip install -e ".[dev,ollama,gcp]" pip-audit detect-secrets
       - name: Known vulnerabilities in the installed dependency set
