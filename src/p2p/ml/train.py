@@ -41,7 +41,7 @@ def build_frame(wh: Warehouse, labels: dict[str, tuple[int, str]]) -> pd.DataFra
         tx = fb.load(iid)
         t1 = rules.evaluate(tx)
         rows.append({"invoice_id": iid, "vendor_id": tx.invoice.vendor_id, "ts": tx.invoice.invoice_date, "amount": tx.invoice.total_amount,
-                     "is_fraud": labels[iid][0], "fraud_type": labels[iid][1], "t1_blocked": int(t1.is_blocked),
+                     "is_fraud": labels[iid][0], "fraud_type": labels[iid][1], "t1_blocked": int(t1.is_blocked), "t1_incomplete": int(t1.incomplete),
                      "t1_rules": "|".join(t1.violations), **tx.features})
     return pd.DataFrame(rows).sort_values(["ts", "invoice_id"]).reset_index(drop=True)
 
@@ -64,7 +64,7 @@ def train(wh_path: Path, out_dir: Path, seed: int = 11) -> dict:
     s = get_settings()
 
     # Tier-2 population = rows that pass Tier 1
-    tr2, va2, te2 = (d[d.t1_blocked == 0] for d in (tr, va, te))
+    tr2, va2, te2 = (d[(d.t1_blocked == 0) & (d.t1_incomplete == 0)] for d in (tr, va, te))
     Xtr, ytr = tr2[FEATURE_ORDER].values, tr2.is_fraud.values
     pos, neg = int(ytr.sum()), int((1 - ytr).sum())
     clf = lgb.LGBMClassifier(n_estimators=300, learning_rate=0.04, num_leaves=15, min_child_samples=8, subsample=0.8, subsample_freq=1,
@@ -111,8 +111,8 @@ def train(wh_path: Path, out_dir: Path, seed: int = 11) -> dict:
 
     te = te.copy()
     te["score"] = 0.0
-    te.loc[te.t1_blocked == 0, "score"] = te2.score.values
-    te["flagged"] = ((te.t1_blocked == 1) | (te.score >= s.TAU_1)).astype(int)
+    te.loc[(te.t1_blocked == 0) & (te.t1_incomplete == 0), "score"] = te2.score.values
+    te["flagged"] = ((te.t1_blocked == 1) | (te.t1_incomplete == 1) | (te.score >= s.TAU_1)).astype(int)
     legit, fraud = te[te.is_fraud == 0], te[te.is_fraud == 1]
     per_type = {k: {"n": int(len(g)), "caught_by_tier1": int(g.t1_blocked.sum()), "caught_by_tier2_only": int(((g.t1_blocked == 0) & (g.score >= s.TAU_1)).sum()),
                     "recall": round(float(g.flagged.mean()), 3)} for k, g in fraud.groupby("fraud_type")}

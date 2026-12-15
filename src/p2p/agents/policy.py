@@ -23,6 +23,8 @@ def decide_action(t1: Tier1Result, t2: Tier2Result | None, findings: list[Findin
         return Action.HOLD_PAYMENT_AND_INITIATE_INDEPENDENT_AUDIT, "High composite risk with corroborating evidence."
     if t1.is_blocked or high:
         return Action.HOLD_PAYMENT, "Control violation or high-severity finding; payment held for analyst review."
+    if t1.incomplete:
+        return Action.HOLD_PAYMENT, f"Tier-1 control(s) could not be evaluated ({', '.join(t1.errors)}); payment held for manual review."
     if kinds & {"NO_CONTRACT", "SHARED_ADDRESS_OR_PHONE", "BANK_CHANGE_RECENT", "SOLE_SOURCE_AWARD", "PO_VARIANCE", "AMOUNT_OUTLIER", "OTHER_ANOMALY"} or score >= s.TAU_2:
         return Action.REQUEST_MANUAL_KYC, "Medium-severity signals; request manual vendor/document verification."
     if incomplete:  # a gap in the evidence can never be read as "clean"

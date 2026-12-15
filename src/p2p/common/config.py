@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     BANK_FREEZE_HOURS: int = 72
     PO_VARIANCE_TOLERANCE: float = 0.10
     DUAL_APPROVAL_LIMIT: float = 50_000.0
+    GR_MIN_COVERAGE: float = 0.95  # goods receipt value must cover at least this share of the invoice total (3-way match)
     OCR_CONFIDENCE_MIN: float = 0.85
     FALLBACK_RISK_PENALTY: float = 0.15
     CIRCUIT_FAIL_MAX: int = 5

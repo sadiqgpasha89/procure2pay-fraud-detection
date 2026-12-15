@@ -82,6 +82,7 @@ class PurchaseOrder(_Entity):
     issued_at: datetime
     created_by: str
     approved_by: str | None = None
+    second_approved_by: str | None = None  # second approver, required at/above the dual-approval limit (POL-002)
     cost_center: str = "CC-100"
     category: str = "GENERAL"
     item_code: str = "ITEM-GEN"
@@ -161,10 +162,17 @@ class ShapContribution(BaseModel):
 
 
 class Tier1Result(BaseModel):
-    is_blocked: bool = False
+    is_blocked: bool = False  # at least one mandatory control or hard rule failed
     violations: list[str] = Field(default_factory=list)  # rule names
     messages: list[str] = Field(default_factory=list)
+    incomplete: bool = False  # a mandatory rule could not be evaluated (exception): never treated as a clean pass
+    errors: list[str] = Field(default_factory=list)  # names of the rules that failed to evaluate
+    policy_version: str = ""  # version and parameter hash of the Tier-1 policy pack that produced this result
     latency_ms: float = 0.0
+
+    @property
+    def manual_review_required(self) -> bool:
+        return self.is_blocked or self.incomplete
 
 
 class Tier2Result(BaseModel):

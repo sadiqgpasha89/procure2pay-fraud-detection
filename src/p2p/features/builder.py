@@ -43,6 +43,7 @@ class TxContext:
     po: PurchaseOrder | None
     gr: GoodsReceipt | None
     features: dict[str, float]
+    gr_late: GoodsReceipt | None = None  # a receipt exists but was posted after the invoice date (gr is None in that case)
 
 
 def _is_off_hours(dt) -> bool:
@@ -64,8 +65,9 @@ class FeatureBuilder:
             raise LookupError(f"unknown vendor {inv.vendor_id}")
         po = wh.get_po(inv.po_id) if inv.po_id else None
         gr = wh.get_goods_receipt(inv.po_id) if inv.po_id else None
+        gr_late = None
         if gr and gr.received_at > inv.invoice_date:
-            gr = None  # not yet received when the invoice arrived
+            gr_late, gr = gr, None  # not yet received when the invoice arrived
         t = inv.invoice_date
         f: dict[str, float] = {}
 
@@ -118,7 +120,7 @@ class FeatureBuilder:
         # ── graph ──
         f.update(self.graph.metrics(vendor.vendor_id, (po.created_by if po else None, po.approved_by if po else None, inv.submitted_by,
                                                        gr.received_by if gr else None)))
-        return TxContext(inv, vendor, po, gr, {k: float(f[k]) for k in FEATURE_ORDER})
+        return TxContext(inv, vendor, po, gr, {k: float(f[k]) for k in FEATURE_ORDER}, gr_late)
 
     @staticmethod
     def _unit_price_ratio(inv: Invoice, history: list[Invoice]) -> float:
