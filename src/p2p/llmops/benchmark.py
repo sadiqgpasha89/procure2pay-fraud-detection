@@ -24,6 +24,7 @@ import pandas as pd
 
 from p2p.common.config import get_settings
 from p2p.common.evidence import content_hash
+from p2p.common.identity import ServiceAuth
 from p2p.data.repository import LabelStore, Warehouse
 from p2p.ml.drift import drift_report
 from p2p.ml.scorer import Tier2Scorer
@@ -66,7 +67,7 @@ async def run(args: argparse.Namespace) -> dict:
     decisions: dict[str, dict] = {}
     lat: dict[str, list[float]] = defaultdict(list)
 
-    async with httpx.AsyncClient(timeout=120, headers=s.auth_headers()) as h:
+    async with httpx.AsyncClient(timeout=120, auth=ServiceAuth()) as h:
         # Warm-up (not measured): first MCP session / A2A card resolution / model load per process are cold-start costs that
         # Cloud Run min-instances + startup probes absorb in production. Reported separately so it is not hidden.
         from p2p.common.models import InvestigationRequest, ScoringResult
@@ -160,9 +161,9 @@ async def run(args: argparse.Namespace) -> dict:
             fraud = labels[iid][0] == 1
             rec = c["recommended_action"]
             agree = (rec != "AUTO_APPROVE") if fraud else (rec == "AUTO_APPROVE")
-            await h.post(f"{s.CASE_URL}/v1/cases/{c['case_id']}/disposition", json={
-                "decision": "CONFIRMED_FRAUD" if fraud else "FALSE_POSITIVE", "analyst_id": "sim.analyst", "rationale": "benchmark oracle (ground-truth label)",
-                "accepted_recommendation": bool(agree)})
+            await h.post(f"{s.CASE_URL}/v1/cases/{c['case_id']}/disposition", headers={"X-Operator-Id": "sim.analyst", "X-Operator-Roles": "investigator"},  # dev operator mode only
+                         json={"decision": "CONFIRMED_FRAUD" if fraud else "FALSE_POSITIVE", "rationale": "benchmark oracle (ground-truth label)",
+                               "accepted_recommendation": bool(agree)})
         out["kpis_simulated_analyst"] = (await h.get(f"{s.CASE_URL}/v1/metrics")).json()
         out["ledger"] = (await h.get(f"{s.AUDIT_URL}/v1/verify")).json()
 

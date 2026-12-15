@@ -111,7 +111,7 @@ All four produced valid dossiers in 29–69 s with hash-verified evidence and th
 | models | LightGBM bundle on disk | Vertex AI Training (same `p2p.ml.train` entrypoint) + Model Registry + Endpoints |
 | case + idempotency stores | SQLite | Cloud SQL PostgreSQL (`CASE_DB_URL`, `DECISION_DB_URL`) |
 | audit | JSONL hash chain | GCS bucket with **locked retention** (create-only objects) + BigQuery mirror |
-| secrets / auth | `SERVICE_TOKEN` | Secret Manager; hardening path: internal ingress + OIDC |
+| service identity | `AUTH_MODE=oidc` + per-service accounts | no shared secret; `run.invoker` per caller, internal ingress, operators via IAP (docs/ARCHITECTURE.md §6) |
 
 Cost levers already in the design: scale-to-zero Cloud Run for all but gateway/scoring; Flash-class Gemini or local open weights; **Tier 3 runs only on the ~7–10% of invoices Tier 1–2 escalate**; specialists get a minimal prompt; lexical RAG needs no embedding spend; one container image for all ten services.
 

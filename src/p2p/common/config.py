@@ -14,6 +14,9 @@ from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+PLACEHOLDER_TOKENS = {"", "changeme", "change-me", "change_me", "dev", "dev-token", "devtoken", "secret", "s3cret", "password", "token", "test", "example", "default", "admin", "123456"}
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
@@ -21,7 +24,20 @@ class Settings(BaseSettings):
     ENV: Literal["dev", "staging", "prod"] = "dev"
     LOG_LEVEL: str = "INFO"
     DATA_DIR: Path = Path("data/runtime")  # sqlite warehouse, vector index, models, ledger
-    SERVICE_TOKEN: str = ""  # shared bearer token for service-to-service calls ("" = auth off, dev only)
+    SERVICE_TOKEN: str = ""  # shared bearer token for service-to-service calls — AUTH_MODE=shared, development only
+    # ── identity (see p2p.common.identity) ────────────────────────────────────
+    # auto = "shared" if SERVICE_TOKEN is set else "off". staging/prod must use jwt or oidc: the other two are local-development modes.
+    AUTH_MODE: Literal["auto", "off", "shared", "jwt", "oidc"] = "auto"
+    SERVICE_NAME: str = ""  # this process's service identity (gateway, case, ...); set by p2p.serve
+    SERVICE_PRIVATE_KEY: str = ""  # jwt: this service's own Ed25519 key (PEM, or a path to a mounted secret); no other service's key is ever needed
+    SERVICE_PUBLIC_KEYS_JSON: str = ""  # jwt: {"gateway": "<PEM public key>", ...}; public, safe to ship in config
+    SERVICE_ACCOUNTS_JSON: str = ""  # oidc: {"gateway": "gateway@project.iam.gserviceaccount.com", ...}
+    OPERATOR_AUTH: Literal["dev", "jwt", "iap"] = "dev"  # who may use the console: dev (no login; ENV=dev only), a signed JWT, or Cloud IAP
+    OPERATOR_PUBLIC_KEY: str = ""  # jwt: identity provider's public key (PEM or path)
+    OPERATOR_ISSUER: str = ""
+    OPERATOR_AUDIENCE: str = ""
+    IAP_AUDIENCE: str = ""  # iap: /projects/<number>/global/backendServices/<id>
+    OPERATOR_ROLES_JSON: str = ""  # {"alice@corp.com": ["investigator"], ...}; overrides the token's own roles claim
 
     # ── service topology (override per environment; on Cloud Run these are service URLs) ──
     SCORING_URL: str = "http://127.0.0.1:8101"
@@ -79,10 +95,37 @@ class Settings(BaseSettings):
     AUDIT_OUTBOX_INTERVAL_SEC: float = 5.0  # dispatcher / reconciliation cadence
     AUDIT_OUTBOX_ALERT_SEC: float = 300.0  # an unacknowledged event older than this is reported as stuck (log + gauge + /health)
 
+    @property
+    def auth_mode(self) -> str:
+        return ("shared" if self.SERVICE_TOKEN else "off") if self.AUTH_MODE == "auto" else self.AUTH_MODE
+
     @model_validator(mode="after")
-    def _production_audit_guard(self) -> "Settings":
-        if self.ENV in ("staging", "prod") and (self.AUDIT_SINK != "gcs" or not self.AUDIT_GCS_BUCKET):
-            raise ValueError(f"ENV={self.ENV} requires AUDIT_SINK=gcs and AUDIT_GCS_BUCKET (a WORM bucket); the local file ledger is dev-only")
+    def _production_guards(self) -> "Settings":
+        """Shared environments must be configured securely, or not start at all."""
+        errs: list[str] = []
+        shared_env = self.ENV in ("staging", "prod")
+        mode = self.auth_mode
+        if shared_env:
+            if self.AUDIT_SINK != "gcs" or not self.AUDIT_GCS_BUCKET:
+                errs.append("AUDIT_SINK=gcs with AUDIT_GCS_BUCKET (a WORM bucket) is required; the local file ledger is dev-only")
+            if mode in ("off", "shared"):
+                why = "SERVICE_TOKEN is empty" if not self.SERVICE_TOKEN else ("SERVICE_TOKEN is a development placeholder" if self.SERVICE_TOKEN.strip().lower() in PLACEHOLDER_TOKENS
+                                                                                 else "a shared bearer secret gives every service the same authority")
+                errs.append(f"AUTH_MODE must be jwt or oidc (effective mode is '{mode}': {why})")
+            elif self.SERVICE_TOKEN:
+                errs.append("SERVICE_TOKEN must not be set outside ENV=dev")
+            if self.OPERATOR_AUTH == "dev":
+                errs.append("OPERATOR_AUTH must be jwt or iap (the dev operator mode has no login)")
+        if mode == "jwt" and not self.SERVICE_PUBLIC_KEYS_JSON:
+            errs.append("AUTH_MODE=jwt requires SERVICE_PUBLIC_KEYS_JSON")
+        if mode == "oidc" and not self.SERVICE_ACCOUNTS_JSON:
+            errs.append("AUTH_MODE=oidc requires SERVICE_ACCOUNTS_JSON")
+        if self.OPERATOR_AUTH == "jwt" and not (self.OPERATOR_PUBLIC_KEY and self.OPERATOR_ISSUER and self.OPERATOR_AUDIENCE):
+            errs.append("OPERATOR_AUTH=jwt requires OPERATOR_PUBLIC_KEY, OPERATOR_ISSUER and OPERATOR_AUDIENCE")
+        if self.OPERATOR_AUTH == "iap" and not self.IAP_AUDIENCE:
+            errs.append("OPERATOR_AUTH=iap requires IAP_AUDIENCE")
+        if errs:
+            raise ValueError(f"insecure configuration for ENV={self.ENV}: " + "; ".join(errs))
         return self
 
     # ── derived paths ──────────────────────────────────────────────────────────
@@ -111,7 +154,8 @@ class Settings(BaseSettings):
         return self.DATA_DIR / "decisions.sqlite"
 
     def auth_headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self.SERVICE_TOKEN}"} if self.SERVICE_TOKEN else {}
+        """Static header for AUTH_MODE=shared (development). jwt/oidc credentials are minted per request by `p2p.common.identity.ServiceAuth`."""
+        return {"Authorization": f"Bearer {self.SERVICE_TOKEN}"} if self.auth_mode == "shared" else {}
 
 
 @lru_cache

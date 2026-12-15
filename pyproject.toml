@@ -30,6 +30,9 @@ dependencies = [
     "sqlalchemy>=2.0",
     "structlog>=24.1",
     "prometheus-client>=0.20",
+    # identity (service JWTs, Google ID tokens, IAP)
+    "pyjwt[crypto]>=2.8",
+    "google-auth>=2.30",
 ]
 
 [project.optional-dependencies]

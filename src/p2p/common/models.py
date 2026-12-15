@@ -281,6 +281,6 @@ class Decision(BaseModel):
 
 class Disposition(BaseModel):
     decision: str  # CONFIRMED_FRAUD | FALSE_POSITIVE | OVERRIDDEN
-    analyst_id: str
+    analyst_id: str | None = None  # ignored for identity: the actor is the authenticated operator. Accepted only if it equals that operator (never a way to act as someone else)
     rationale: str
     accepted_recommendation: bool = True

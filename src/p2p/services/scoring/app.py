@@ -7,8 +7,9 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
+from p2p.common.identity import IdentityMiddleware, validate_runtime
 from p2p.common.models import ScoringResult
-from p2p.common.ops import REQUEST_LATENCY, BearerAuthMiddleware, configure_logging, metrics_endpoint
+from p2p.common.ops import REQUEST_LATENCY, configure_logging, metrics_endpoint
 from p2p.ml.scorer import Tier2Scorer
 from p2p.services.scoring.engine import ScoringEngine
 
@@ -20,6 +21,7 @@ class ScoreRequest(BaseModel):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     configure_logging("scoring")
+    validate_runtime("scoring")
     app.state.engine = ScoringEngine()
     for iid in app.state.engine.wh.invoice_ids()[-6:]:  # warm model, SQLite pages and thread-local connections before taking traffic
         app.state.engine.score(iid)
@@ -51,4 +53,4 @@ def score(req: ScoreRequest) -> ScoringResult:
     return res
 
 
-app.add_middleware(BearerAuthMiddleware)
+app.add_middleware(IdentityMiddleware, service="scoring")

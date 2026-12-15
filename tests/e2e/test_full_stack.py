@@ -87,7 +87,7 @@ def test_audit_ledger_is_intact_and_records_decisions_dossiers_and_human_disposi
     assert cases
     done = next(c for c in cases if c["status"] == "PENDING_REVIEW")
     r = h.post(f"http://127.0.0.1:8102/v1/cases/{done['case_id']}/disposition",
-               json={"decision": "CONFIRMED_FRAUD", "analyst_id": "e2e", "rationale": "test", "accepted_recommendation": True})
+               json={"decision": "CONFIRMED_FRAUD", "rationale": "test", "accepted_recommendation": True}, headers={"X-Operator-Id": "e2e", "X-Operator-Roles": "investigator"})
     assert r.status_code == 200
     v = h.get("http://127.0.0.1:8103/v1/verify").json()
     assert v["valid"] and v["blocks"] >= 8

@@ -31,14 +31,10 @@ def test_scoring_p99_latency_budget(scoring_client, by_type):
     assert np.percentile(ts, 99) < 850.0  # spec §7.4 (sequential, in-process; the e2e benchmark measures it under load)
 
 
-def test_scoring_requires_bearer_token_when_configured(world, monkeypatch):
+def test_scoring_requires_shared_token_in_dev_shared_mode(world, monkeypatch):
     monkeypatch.setenv("SERVICE_TOKEN", "s3cret"); reset_settings_cache()
     try:
-        from p2p.common.ops import BearerAuthMiddleware
         from p2p.services.scoring.app import app
-        app.middleware_stack = None  # rebuild with the token in effect
-        app.user_middleware = [m for m in app.user_middleware if m.cls is not BearerAuthMiddleware]
-        app.add_middleware(BearerAuthMiddleware, token="s3cret")
         with TestClient(app) as c:
             assert c.post("/v1/score", json={"invoice_id": "INV-000001"}).status_code == 401
             assert c.post("/v1/score", json={"invoice_id": "INV-000001"}, headers={"Authorization": "Bearer wrong"}).status_code == 401
@@ -59,16 +55,16 @@ def test_case_service_lifecycle_and_kpis(world, engine, by_type, monkeypatch, tm
         body = {"invoice_id": sc.invoice_id, "vendor_id": sc.vendor_id, "amount": sc.amount, "scoring": sc.model_dump(mode="json")}
         case = c.post("/v1/cases", json=body).json()
         assert c.post("/v1/cases", json=body).json()["case_id"] == case["case_id"]  # idempotent per invoice
-        assert c.post(f"/v1/cases/{case['case_id']}/disposition", json={"decision": "CONFIRMED_FRAUD", "analyst_id": "a", "rationale": "r"}).status_code == 409
+        assert c.post(f"/v1/cases/{case['case_id']}/disposition", json={"decision": "CONFIRMED_FRAUD", "rationale": "r"}).status_code == 409
         d = CaseDossier(case_id=case["case_id"], timestamp="2026-01-01T00:00:00Z", transaction_identifiers=TransactionIdentifiers(invoice_id=sc.invoice_id, vendor_id=sc.vendor_id),
                         risk_assessment=RiskAssessment(composite_risk_score=0.9, classification=RiskClass.HIGH), graph_findings=GraphFindings(), agent_narrative="n",
                         recommended_action=Action.HOLD_PAYMENT)
         assert c.put(f"/v1/cases/{case['case_id']}/dossier", json=d.model_dump(mode="json", by_alias=True)).json()["status"] == "PENDING_REVIEW"
-        assert c.post(f"/v1/cases/{case['case_id']}/disposition", json={"decision": "BOGUS", "analyst_id": "a", "rationale": "r"}).status_code == 422
-        out = c.post(f"/v1/cases/{case['case_id']}/disposition", json={"decision": "CONFIRMED_FRAUD", "analyst_id": "a", "rationale": "r", "accepted_recommendation": True})
+        assert c.post(f"/v1/cases/{case['case_id']}/disposition", json={"decision": "BOGUS", "rationale": "r"}).status_code == 422
+        out = c.post(f"/v1/cases/{case['case_id']}/disposition", json={"decision": "CONFIRMED_FRAUD", "rationale": "r", "accepted_recommendation": True})
         assert out.status_code == 202 and out.json()["status"] == "AUDIT_PENDING"  # audit down: not a completed disposition
         assert c.get("/v1/metrics").json()["gross_prevented_loss"] == 0
-        assert c.post(f"/v1/cases/{case['case_id']}/disposition", json={"decision": "FALSE_POSITIVE", "analyst_id": "a", "rationale": "r"}).status_code == 409
+        assert c.post(f"/v1/cases/{case['case_id']}/disposition", json={"decision": "FALSE_POSITIVE", "rationale": "r"}).status_code == 409
         # once the ledger acknowledges (simulated by publishing against an in-process audit stand-in) the case is final and counted
         import asyncio
         from p2p.services.audit.ledger import FileSink, Ledger

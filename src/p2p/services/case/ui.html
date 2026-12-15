@@ -49,7 +49,7 @@ async function show(id){const c=await j('/v1/cases/'+id),d=c.dossier;
   <button class=p onclick="dispo('${id}','CONFIRMED_FRAUD',true)">Confirm fraud</button>
   <button onclick="dispo('${id}','FALSE_POSITIVE',false)">False positive</button></p>`}`}
 async function dispo(id,decision,acc){await j(`/v1/cases/${id}/disposition`,{method:'POST',headers:{'content-type':'application/json'},
- body:JSON.stringify({decision,analyst_id:'analyst.demo',rationale:'Reviewed in console',accepted_recommendation:acc})});await refresh();show(id)}
+ body:JSON.stringify({decision,rationale:'Reviewed in console',accepted_recommendation:acc})});await refresh();show(id)}
 async function retryAudit(id){await j(`/v1/cases/${id}/audit/retry`,{method:'POST'});await refresh();show(id)}
 async function refresh(){await Promise.all([metrics(),queue()])}
 $('#f').onchange=queue;refresh();setInterval(refresh,5000);

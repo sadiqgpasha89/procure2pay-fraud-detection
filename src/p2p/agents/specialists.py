@@ -13,6 +13,7 @@ from p2p.agents import prompts
 from p2p.agents.llm import build_model
 from p2p.agents.reference_llm import INV_RE, ReferenceLlm, unwrap
 from p2p.common.config import get_settings
+from p2p.common.identity import mcp_client_factory
 
 log = structlog.get_logger(__name__)
 
@@ -21,8 +22,12 @@ DOC_TOOLS = ["get_transaction_context", "get_bank_change_log", "find_related_inv
 
 
 def _toolset(url: str, allow: list[str]) -> McpToolset:
-    return McpToolset(connection_params=StreamableHTTPConnectionParams(url=url, headers=get_settings().auth_headers(), timeout=15.0),
-                      tool_filter=allow)  # allow-list: verify_evidence is intentionally NOT exposed to the model
+    s = get_settings()
+    if s.auth_mode in ("jwt", "oidc"):  # a fresh audience-bound credential per request, never a static header
+        params = StreamableHTTPConnectionParams(url=url, timeout=15.0, httpx_client_factory=mcp_client_factory())
+    else:
+        params = StreamableHTTPConnectionParams(url=url, headers=s.auth_headers(), timeout=15.0)
+    return McpToolset(connection_params=params, tool_filter=allow)  # allow-list: verify_evidence is intentionally NOT exposed to the model
 
 
 def _audit_tool_call(allow: list[str]):
