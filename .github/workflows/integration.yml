@@ -29,7 +29,7 @@ jobs:
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_PLAN_SERVICE_ACCOUNT }}   # read-only role: it can plan, not apply
-      - uses: hashicorp/setup-terraform@v3.1.2
+      - uses: hashicorp/setup-terraform@v4.0.1
         with: { terraform_version: "1.9.8", terraform_wrapper: false }
       - uses: actions/setup-python@v5.6.0
         with: { python-version: "3.12" }
