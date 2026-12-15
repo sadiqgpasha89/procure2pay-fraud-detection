@@ -10,7 +10,17 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from p2p.common.models import Action, CaseDossier, Decision, GraphFindings, InvestigationRequest, RiskAssessment, RiskClass, Route, TransactionIdentifiers
+from p2p.common.models import (
+    Action,
+    CaseDossier,
+    Decision,
+    GraphFindings,
+    InvestigationRequest,
+    RiskAssessment,
+    RiskClass,
+    Route,
+    TransactionIdentifiers,
+)
 from p2p.services.gateway.jobs import (
     DEAD,
     PENDING,

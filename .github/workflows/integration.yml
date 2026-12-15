@@ -1,0 +1,83 @@
+# Live integration checks. NEVER run on pull requests or pushes: manual start only, and each job waits for an approval on its GitHub Environment
+# (Settings > Environments > gcp-integration / ollama-integration > Required reviewers). See docs/CI.md.
+name: Integration (manual, approved)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type RUN to confirm you want live cloud / model calls'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  gcp-plan:
+    name: terraform plan against a real project + secret scan of the plan
+    if: inputs.confirm == 'RUN'
+    runs-on: ubuntu-24.04
+    environment: gcp-integration
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write   # workload identity federation: no stored key
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with: { persist-credentials: false }
+      - uses: google-github-actions/auth@v2.1.10
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_PLAN_SERVICE_ACCOUNT }}   # read-only role: it can plan, not apply
+      - uses: hashicorp/setup-terraform@v3.1.2
+        with: { terraform_version: "1.9.8", terraform_wrapper: false }
+      - uses: actions/setup-python@v5.6.0
+        with: { python-version: "3.12" }
+      - name: init with the real remote backend, plan, scan state + plan + log
+        working-directory: deploy/terraform
+        run: |
+          printf 'bucket = "%s"\nprefix = "%s"\nkms_encryption_key = "%s"\n' "${{ vars.TF_STATE_BUCKET }}" "${{ vars.TF_STATE_PREFIX }}" "${{ vars.TF_STATE_KMS_KEY }}" > backend.hcl
+          python -m pip install python-hcl2
+          python ../scripts/tf_guard.py backend backend.hcl
+          printf 'project_id = "%s"\nenvironment = "%s"\nlock_audit_retention = %s\n' "${{ vars.GCP_PROJECT_ID }}" "${{ vars.TF_ENVIRONMENT }}" "${{ vars.TF_LOCK_AUDIT_RETENTION }}" > ci.auto.tfvars
+          python ../scripts/tf_guard.py vars ci.auto.tfvars
+          terraform init -input=false -backend-config=backend.hcl
+          terraform plan -input=false -no-color -out=tfplan > plan.log
+          terraform show -json tfplan > plan.json
+          terraform state pull > state.json
+          python ../scripts/tf_guard.py scan plan.json state.json plan.log
+      # nothing from the plan, the state or the log is uploaded: only pass/fail is reported
+
+  ollama:
+    name: benchmark with a real local model
+    if: inputs.confirm == 'RUN'
+    runs-on: ubuntu-24.04
+    environment: ollama-integration
+    timeout-minutes: 90
+    services:
+      ollama:
+        image: ollama/ollama:0.12.3
+        ports: ["11434:11434"]
+    env:
+      DATA_DIR: ${{ github.workspace }}/ci-data
+      LLM_PROVIDER: ollama
+      OLLAMA_API_BASE: http://127.0.0.1:11434
+      OLLAMA_MODEL: ollama_chat/${{ vars.OLLAMA_CI_MODEL }}
+      AUTH_MODE: shared
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v5.6.0
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: pyproject.toml }
+      - run: python -m pip install -e ".[dev,ollama]"
+      - name: Pull the model through the service's HTTP API
+        run: curl -fsS --retry 5 http://127.0.0.1:11434/api/pull -d '{"model":"${{ vars.OLLAMA_CI_MODEL }}","stream":false}'
+      - name: Bootstrap and benchmark (reports only; the offline `benchmark` job is the gate)
+        run: |
+          export SERVICE_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          python -m p2p.data.synthetic && python -m p2p.ml.train && python -m p2p.rag.ingest
+          python -m p2p.stack up
+          mkdir -p reports && python -m p2p.llmops.benchmark --fraud 20 --legit 30 --investigation-timeout 900 --out reports/EVAL_REPORT_ollama.md
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with: { name: ollama-benchmark, path: reports/, retention-days: 14 }

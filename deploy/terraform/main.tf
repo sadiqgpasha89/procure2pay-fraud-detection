@@ -130,7 +130,7 @@ locals {
     "doc-auditor"   = ["investigator"]
   }
   invoker_pairs = var.state_dsn_provisioned ? merge([for callee, who in local.callers : { for caller in who : "${caller}->${callee}" => { callee = callee, caller = caller } }]...) : {}
-  urls = { for k, v in local.services : k => "https://${k}-${data.google_project.this.number}.${var.region}.run.app" }
+  urls          = { for k, v in local.services : k => "https://${k}-${data.google_project.this.number}.${var.region}.run.app" }
   # Until the database secret has a version (out-of-band step) the services cannot start, so they are not created yet.
   deployed_services = var.state_dsn_provisioned ? local.services : {}
 }

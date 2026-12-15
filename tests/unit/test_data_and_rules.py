@@ -1,4 +1,5 @@
 import hashlib
+
 import pytest
 
 from p2p.data.synthetic import build_world
@@ -8,7 +9,7 @@ from p2p.rules.engine import RuleEngine
 
 
 def test_generator_is_deterministic():
-    sig = lambda w: hashlib.sha256("".join(i.invoice_id + str(i.total_amount) for i in w.invoices).encode()).hexdigest()  # noqa: E731
+    sig = lambda w: hashlib.sha256("".join(i.invoice_id + str(i.total_amount) for i in w.invoices).encode()).hexdigest()
     assert sig(build_world(seed=3, n_vendors=40)) == sig(build_world(seed=3, n_vendors=40))
     assert sig(build_world(seed=3, n_vendors=40)) != sig(build_world(seed=4, n_vendors=40))
 

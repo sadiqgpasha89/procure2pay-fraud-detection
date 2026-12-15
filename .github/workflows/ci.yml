@@ -1,0 +1,201 @@
+# Root CI (issue #11). Required checks for branch protection: see docs/CI.md. Nothing here applies infrastructure or needs a cloud credential.
+# Actions are pinned to exact release tags (Dependabot keeps them current: .github/dependabot.yml); pin to commit SHAs when your policy requires it (docs/CI.md).
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  lint-and-unit:
+    name: lint + unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v5.6.0
+        with: { python-version: "${{ env.PYTHON_VERSION }}", cache: pip, cache-dependency-path: pyproject.toml }
+      - name: Toolchain (PostgreSQL for the real-database tests, Chrome for the console XSS tests)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql postgresql-contrib
+          ls /usr/lib/postgresql/*/bin/initdb
+          google-chrome --version
+          echo "P2P_CHROME=$(command -v google-chrome)" >> "$GITHUB_ENV"
+      - name: Install (clean Python 3.12 environment)
+        run: python -m pip install -e ".[dev,ollama]"
+      - name: Ruff
+        run: ruff check src tests deploy/scripts
+      - name: Unit tests
+        run: python -m pytest tests/unit -ra -q --junitxml=reports/unit.xml
+      - name: Counts, and fail on any failure or unexpected skip
+        if: always()
+        # The only allowed skip is the terraform-binary test: the `terraform` job runs fmt + validate for real.
+        run: python deploy/scripts/ci_gate.py report reports/unit.xml --min-tests 280 --allow-skip test_terraform_validates_when_available | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with: { name: unit-test-report, path: reports/, retention-days: 14 }
+
+  e2e:
+    name: end-to-end (10 processes, auth on)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v5.6.0
+        with: { python-version: "${{ env.PYTHON_VERSION }}", cache: pip, cache-dependency-path: pyproject.toml }
+      - name: Toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql postgresql-contrib
+      - run: python -m pip install -e ".[dev,ollama]"
+      - name: Full-stack tests (shared-token, JWT and 3-replica PostgreSQL HA)
+        run: python -m pytest tests/e2e -ra -q --junitxml=reports/e2e.xml
+      - name: Counts, and fail on any failure or skip
+        if: always()
+        run: python deploy/scripts/ci_gate.py report reports/e2e.xml --min-tests 11 | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Scan the service logs for credentials before they are uploaded
+        if: always()
+        run: |
+          mkdir -p reports/logs && cp -r data/runtime/run/. reports/logs/ 2>/dev/null || true
+          find reports -type f \( -name '*.log' -o -name '*.xml' \) -print0 | xargs -0 -r python deploy/scripts/tf_guard.py scan
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with: { name: e2e-test-report, path: reports/, retention-days: 14 }
+
+  benchmark:
+    name: bootstrap + benchmark gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      DATA_DIR: ${{ github.workspace }}/ci-data
+      AUTH_MODE: shared
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v5.6.0
+        with: { python-version: "${{ env.PYTHON_VERSION }}", cache: pip, cache-dependency-path: pyproject.toml }
+      - run: python -m pip install -e ".[dev,ollama]"
+      - name: Deterministic synthetic bootstrap (seeded data, features, models, RAG index)
+        run: |
+          python -m p2p.data.synthetic
+          python -m p2p.ml.train
+          python -m p2p.rag.ingest
+      - name: Start the stack with service authentication on (throw-away token, never written to a file)
+        run: |
+          tok="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          echo "::add-mask::$tok"
+          echo "SERVICE_TOKEN=$tok" >> "$GITHUB_ENV"
+      - name: Benchmark
+        run: |
+          python -m p2p.stack up
+          mkdir -p reports
+          python -m p2p.llmops.benchmark --fraud 60 --legit 80 --out reports/EVAL_REPORT.md
+        env:
+          LLM_PROVIDER: offline
+      - name: Gate (recall, FPR, prompt injection, evidence integrity, ledger)
+        run: python deploy/scripts/ci_gate.py bench reports/EVAL_REPORT.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Collect model card and logs, scan them for credentials
+        if: always()
+        run: |
+          python -m p2p.stack down || true
+          cp ci-data/models/*/model_card.json reports/ 2>/dev/null || true
+          mkdir -p reports/logs && cp -r ci-data/run/. reports/logs/ 2>/dev/null || true
+          find reports -type f -print0 | xargs -0 -r python deploy/scripts/tf_guard.py scan
+      - uses: actions/upload-artifact@v4.6.2
+        if: always()
+        with: { name: benchmark-report-and-model-card, path: reports/, retention-days: 30 }
+
+  docker:
+    name: docker build + compose validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with: { persist-credentials: false }
+      - name: Compose file is valid
+        run: docker compose -f deploy/docker/docker-compose.yml config --quiet
+      - name: Build the image (open stack)
+        run: docker build -f deploy/docker/Dockerfile --build-arg EXTRAS=ollama -t p2p:ci .
+      - name: Smoke test the image (imports, native LightGBM runtime, non-root user)
+        run: |
+          docker run --rm --entrypoint python p2p:ci -c "import p2p, lightgbm, sqlalchemy, psycopg; import os; assert os.getuid() != 0; print('image ok')"
+
+  terraform:
+    name: terraform fmt + init + validate + guards
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: deploy/terraform
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with: { persist-credentials: false }
+      - uses: hashicorp/setup-terraform@v3.1.2
+        with: { terraform_version: "1.9.8", terraform_wrapper: false }
+      - uses: actions/setup-python@v5.6.0
+        with: { python-version: "${{ env.PYTHON_VERSION }}" }
+      - run: terraform fmt -check -recursive -diff
+      - name: init without a backend or any credential
+        run: terraform init -backend=false -input=false
+      - run: terraform validate
+      - name: Structural guards (no secret can enter state; prod controls present; backend example complete)
+        working-directory: .
+        run: |
+          python -m pip install python-hcl2
+          python deploy/scripts/tf_guard.py config deploy/terraform
+          python deploy/scripts/tf_guard.py backend deploy/terraform/backend.hcl.example
+      - name: "Production variables must lock audit retention (negative control: the guard rejects an unlocked prod)"
+        working-directory: .
+        run: |
+          printf 'environment = "prod"\nlock_audit_retention = true\naudit_retention_days = 2555\n' > "$RUNNER_TEMP/prod.tfvars"
+          python deploy/scripts/tf_guard.py vars "$RUNNER_TEMP/prod.tfvars"
+          printf 'environment = "prod"\nlock_audit_retention = false\n' > "$RUNNER_TEMP/bad.tfvars"
+          if python deploy/scripts/tf_guard.py vars "$RUNNER_TEMP/bad.tfvars"; then echo "guard accepted an unlocked prod"; exit 1; fi
+      - name: Shell syntax of the deploy scripts
+        working-directory: .
+        run: for f in deploy/scripts/*.sh; do bash -n "$f"; done
+
+  security:
+    name: dependency + secret scanning
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v5.6.0
+        with: { python-version: "${{ env.PYTHON_VERSION }}", cache: pip, cache-dependency-path: pyproject.toml }
+      - run: python -m pip install -e ".[dev,ollama,gcp]" pip-audit detect-secrets
+      - name: Known vulnerabilities in the installed dependency set
+        run: pip-audit --skip-editable --progress-spinner off
+      - name: Secrets in tracked files (baseline holds the reviewed test fixtures only)
+        run: git ls-files -z | grep -zv '^legacy/' | xargs -0 detect-secrets-hook --baseline .secrets.baseline
+
+  ci-success:
+    name: ci-success
+    if: always()
+    needs: [lint-and-unit, e2e, benchmark, docker, terraform, security]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Every required job succeeded (a skipped or cancelled job is a failure)
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          printf '%s' "$NEEDS_JSON" | python3 -c "import json,sys; r={k:v['result'] for k,v in json.load(sys.stdin).items()}; print(r); sys.exit(0 if all(v=='success' for v in r.values()) else 1)"

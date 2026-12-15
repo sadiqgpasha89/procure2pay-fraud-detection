@@ -76,7 +76,7 @@ class Tier2Scorer:
         bundle.lgbm.set_params(n_jobs=1)  # single-row inference: OpenMP fan-out costs more than the work and thrashes under concurrency
 
     @classmethod
-    def load(cls, model_dir: Path | None = None, version: str | None = None, store=None) -> "Tier2Scorer":
+    def load(cls, model_dir: Path | None = None, version: str | None = None, store=None) -> Tier2Scorer:
         root = model_dir or get_settings().model_dir
         if version is not None:  # an explicit version is for evaluation and tests; production never passes one
             return cls(joblib.load(root / version / "bundle.joblib"))

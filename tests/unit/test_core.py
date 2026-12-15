@@ -26,13 +26,14 @@ def test_pii_masking_and_injection_neutralisation():
 
 def test_circuit_breaker_opens_penalises_and_recovers():
     cb = CircuitBreaker("x", failure_threshold=2, reset_timeout=0.05, penalty=0.15)
-    boom = lambda: (_ for _ in ()).throw(TimeoutError("down"))  # noqa: E731
+    boom = lambda: (_ for _ in ()).throw(TimeoutError("down"))
     for _ in range(2):
         assert cb.call(boom, fallback=lambda: "cached") == "cached"
     assert cb.state is CircuitState.OPEN and cb.risk_penalty() == 0.15
     with pytest.raises(CircuitOpenError):
         cb.call(lambda: 1)
-    import time; time.sleep(0.06)
+    import time
+    time.sleep(0.06)
     assert cb.call(lambda: "ok") == "ok" and cb.state is CircuitState.CLOSED and cb.risk_penalty() == 0.0
 
 

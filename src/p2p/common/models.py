@@ -5,9 +5,9 @@ so every service validates the same schema. The Case Dossier follows the Appendi
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from enum import Enum
-from typing import Literal, Any
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field
 
@@ -302,7 +302,7 @@ class Decision(BaseModel):
         """The ERP may release payment only for an AUTO_APPROVE whose audit record is durable and verified. Holds and blocks never release."""
         return self.final_action is Action.AUTO_APPROVE and self.audit_status == "RECORDED" and bool(self.audit_hash)
 
-    def with_audit(self, audit_hash: str) -> "Decision":
+    def with_audit(self, audit_hash: str) -> Decision:
         return self.model_copy(update={"audit_hash": audit_hash, "audit_status": "RECORDED"})
 
 

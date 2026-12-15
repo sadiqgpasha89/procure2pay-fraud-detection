@@ -91,7 +91,7 @@ def _f(kind, sev="HIGH"):
     return Finding(kind=kind, severity=sev, claim="c", evidence=[Evidence(source="ERP", record_id="r", verification_hash="h")])
 
 
-T2 = lambda s: Tier2Result(composite_score=s, classification=RiskClass.HIGH if s >= .7 else RiskClass.MEDIUM)  # noqa: E731
+T2 = lambda s: Tier2Result(composite_score=s, classification=RiskClass.HIGH if s >= .7 else RiskClass.MEDIUM)
 
 
 @pytest.mark.parametrize("t1,t2,findings,incomplete,expected", [

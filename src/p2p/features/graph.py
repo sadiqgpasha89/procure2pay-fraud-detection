@@ -52,7 +52,7 @@ class KnowledgeGraph:
         self.g = nx.Graph()
 
     @classmethod
-    def from_warehouse(cls, wh: Warehouse) -> "KnowledgeGraph":
+    def from_warehouse(cls, wh: Warehouse) -> KnowledgeGraph:
         kg = cls()
         for v in wh.vendors():
             kg.g.add_node(v.vendor_id, kind="VENDOR", name=v.legal_name)

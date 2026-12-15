@@ -20,7 +20,14 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from p2p.common.models import (
-    BankChange, Document, Employee, GoodsReceipt, Invoice, InvoiceLine, PurchaseOrder, Vendor,
+    BankChange,
+    Document,
+    Employee,
+    GoodsReceipt,
+    Invoice,
+    InvoiceLine,
+    PurchaseOrder,
+    Vendor,
 )
 from p2p.data.repository import Warehouse
 
@@ -257,7 +264,7 @@ class Generator:
             if inv.invoice_date < self.end:
                 self.add(po, gr, inv)
 
-        k = lambda n: max(1, round(n * self.n_vendors / 240))  # noqa: E731 - injection volume scales with world size
+        k = lambda n: max(1, round(n * self.n_vendors / 240))
         self.inject_bank_diversion(legit, k(40))
         self.inject_smurfing(legit, k(12))
         self.inject_shell(max(2, 2 * (k(8) // 2)))
@@ -312,7 +319,7 @@ class Generator:
             v.address = self.r.choice(emps).address
         for v in shells:
             v.directors = [self.person()]
-            for k in range(3):
+            for _ in range(3):
                 when = self.biz_time(self.rand_day(v.registration_date + timedelta(days=10), min(self.end - timedelta(days=3), v.registration_date + timedelta(days=80))))
                 po, gr, inv = self.make_po_chain(v, when, target=self.r.choice([12_000, 24_000, 36_000, 45_000]), round_amount=True,
                                                  with_gr=self.r.random() < 0.4, same_person_approves=True,
@@ -496,7 +503,7 @@ def main() -> None:
     from p2p.data.repository import LabelStore
     labs = LabelStore(wh.path).labels()
     by = defaultdict(int)
-    for fraud, kind in labs.values():
+    for _fraud, kind in labs.values():
         by[kind] += 1
     print("warehouse:", wh.path)
     print("rows     :", counts)

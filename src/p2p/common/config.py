@@ -13,7 +13,6 @@ from typing import Literal
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-
 PLACEHOLDER_TOKENS = {"", "changeme", "change-me", "change_me", "dev", "dev-token", "devtoken", "secret", "s3cret", "password", "token", "test", "example", "default", "admin", "123456"}
 
 
@@ -125,7 +124,7 @@ class Settings(BaseSettings):
         return ("shared" if self.SERVICE_TOKEN else "off") if self.AUTH_MODE == "auto" else self.AUTH_MODE
 
     @model_validator(mode="after")
-    def _production_guards(self) -> "Settings":
+    def _production_guards(self) -> Settings:
         """Shared environments must be configured securely, or not start at all."""
         errs: list[str] = []
         shared_env = self.ENV in ("staging", "prod")
@@ -156,8 +155,8 @@ class Settings(BaseSettings):
         if shared_env and self.DRIFT_ALERT_WEBHOOK_URL and not self.DRIFT_ALERT_WEBHOOK_URL.startswith("https://"):
             errs.append("DRIFT_ALERT_WEBHOOK_URL must be https")
         try:
-            self.doa_policy  # parse now: a bad or wrongly-denominated approval-limit policy must stop the service, not surface mid-payment-run
-        except Exception as exc:  # noqa: BLE001
+            _ = self.doa_policy  # parse now: a bad or wrongly-denominated approval-limit policy must stop the service, not surface mid-payment-run
+        except Exception as exc:
             raise ValueError(f"invalid DOA_POLICY_JSON: {exc}") from exc
         if errs:
             raise ValueError(f"insecure configuration for ENV={self.ENV}: " + "; ".join(errs))

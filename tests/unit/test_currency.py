@@ -266,7 +266,7 @@ def test_a_policy_in_the_wrong_currency_or_without_a_default_stops_the_service(m
 
 def test_split_invoice_detection_works_in_the_base_currency(fx, wh, engine, base_tx, monkeypatch):
     t = datetime(2026, 3, 10, 12, 0)
-    mk = lambda i, amt, ccy, when: base_tx.invoice.model_copy(update={"invoice_id": i, "invoice_number": i, "total_amount": amt, "net_amount": amt, "currency": ccy, "invoice_date": when})  # noqa: E731
+    mk = lambda i, amt, ccy, when: base_tx.invoice.model_copy(update={"invoice_id": i, "invoice_number": i, "total_amount": amt, "net_amount": amt, "currency": ccy, "invoice_date": when})
     prior = mk("INV-FX-PRIOR", 30_000, "EUR", t - timedelta(hours=3))  # 32,400 USD
     cur = mk("INV-FX-CUR", 15_000, "USD", t)  # 15,000 USD: alone far below the limit, together 47,400 …
     cur2 = mk("INV-FX-CUR2", 20_000, "USD", t)  # … 52,400 USD together: over

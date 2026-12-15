@@ -3,7 +3,6 @@
 that bypassed API validation, e.g. legacy rows or a compromised upstream)."""
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import socket
@@ -240,7 +239,7 @@ def test_server_error_text_is_shown_as_text(page, console):
 
 
 def test_api_rejects_markup_in_identifiers_and_overlong_text(console):
-    from p2p.common.models import ScoringResult, Tier1Result, Route
+    from p2p.common.models import Route, ScoringResult, Tier1Result
     sc = ScoringResult(invoice_id="INV-1", vendor_id="V-1", route=Route.INVESTIGATE, tier1=Tier1Result()).model_dump(mode="json")
     for bad in PAYLOADS + ["", "x" * 33, " leading-space", "a b"]:
         r = httpx.post(console.url + "/v1/cases", json={"invoice_id": bad, "vendor_id": "V-1", "amount": 1, "scoring": sc})
