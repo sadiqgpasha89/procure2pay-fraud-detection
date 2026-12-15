@@ -14,7 +14,7 @@ import hashlib
 import json
 import os
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import joblib
@@ -32,7 +32,7 @@ from p2p.features.builder import FEATURE_ORDER, FeatureBuilder
 from p2p.features.graph import KnowledgeGraph
 from p2p.ml.drift import make_baseline
 from p2p.ml.governance import GovernanceStore, open_governance
-from p2p.ml.scorer import Bundle, Tier2Scorer, classify, composite, graph_score
+from p2p.ml.scorer import Bundle, Tier2Scorer, composite, graph_score
 from p2p.rules.engine import RuleEngine
 
 
@@ -81,7 +81,7 @@ def train(wh_path: Path, out_dir: Path, seed: int = 11, registry: GovernanceStor
 
     # Platt calibration on the validation slice
     raw_va = clf.predict_proba(va2[FEATURE_ORDER].values)[:, 1]
-    logit = lambda p: np.log(np.clip(p, 1e-6, 1 - 1e-6) / np.clip(1 - p, 1e-6, 1))  # noqa: E731
+    logit = lambda p: np.log(np.clip(p, 1e-6, 1 - 1e-6) / np.clip(1 - p, 1e-6, 1))
     if va2.is_fraud.nunique() == 2:
         lr = LogisticRegression(C=10.0).fit(logit(raw_va).reshape(-1, 1), va2.is_fraud.values)
         platt = (float(lr.coef_[0][0]), float(lr.intercept_[0]))
@@ -93,7 +93,7 @@ def train(wh_path: Path, out_dir: Path, seed: int = 11, registry: GovernanceStor
     iso = IsolationForest(n_estimators=300, contamination="auto", random_state=seed).fit(scaler.transform(tr[FEATURE_ORDER].values))
     anom_ref = np.sort(-iso.score_samples(scaler.transform(tr[FEATURE_ORDER].values)))
 
-    version = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S") + "-" + hashlib.sha1(df[FEATURE_ORDER].values.tobytes()).hexdigest()[:7]
+    version = datetime.now(UTC).strftime("%Y%m%d%H%M%S") + "-" + hashlib.sha1(df[FEATURE_ORDER].values.tobytes()).hexdigest()[:7]
     baseline = {f: make_baseline(tr[f].values) for f in FEATURE_ORDER}
     bundle = Bundle(version, clf, platt, scaler, iso, anom_ref, FEATURE_ORDER, baseline)
     sc = Tier2Scorer(bundle)
@@ -108,7 +108,7 @@ def train(wh_path: Path, out_dir: Path, seed: int = 11, registry: GovernanceStor
     te2 = te2.copy()
     te2["score"], te2["sup"] = tier2_scores(te2)
     y2 = te2.is_fraud.values
-    m: dict = {"tier2_population": {"n": int(len(te2)), "fraud": int(y2.sum()),
+    m: dict = {"tier2_population": {"n": len(te2), "fraud": int(y2.sum()),
         "auc_pr_composite": round(float(average_precision_score(y2, te2.score)), 4) if y2.sum() else None,
         "auc_pr_supervised_only": round(float(average_precision_score(y2, te2.sup)), 4) if y2.sum() else None,
         "auc_roc": round(float(roc_auc_score(y2, te2.score)), 4) if 0 < y2.sum() < len(y2) else None,
@@ -121,17 +121,17 @@ def train(wh_path: Path, out_dir: Path, seed: int = 11, registry: GovernanceStor
     te.loc[(te.t1_blocked == 0) & (te.t1_incomplete == 0), "score"] = te2.score.values
     te["flagged"] = ((te.t1_blocked == 1) | (te.t1_incomplete == 1) | (te.score >= s.TAU_1)).astype(int)
     legit, fraud = te[te.is_fraud == 0], te[te.is_fraud == 1]
-    per_type = {k: {"n": int(len(g)), "caught_by_tier1": int(g.t1_blocked.sum()), "caught_by_tier2_only": int(((g.t1_blocked == 0) & (g.score >= s.TAU_1)).sum()),
+    per_type = {k: {"n": len(g), "caught_by_tier1": int(g.t1_blocked.sum()), "caught_by_tier2_only": int(((g.t1_blocked == 0) & (g.score >= s.TAU_1)).sum()),
                     "recall": round(float(g.flagged.mean()), 3)} for k, g in fraud.groupby("fraud_type")}
     m["end_to_end_test"] = {
-        "n": int(len(te)), "fraud": int(len(fraud)), "recall_overall": round(float(fraud.flagged.mean()), 3),
+        "n": len(te), "fraud": len(fraud), "recall_overall": round(float(fraud.flagged.mean()), 3),
         "flag_rate_legit(FPR)": round(float(legit.flagged.mean()), 4), "tier1_fpr": round(float(legit.t1_blocked.mean()), 4),
         "precision_of_flags": round(float(te[te.flagged == 1].is_fraud.mean()), 3),
         "auto_approve_rate": round(float((te.flagged == 0).mean()), 3),
         "fraud_dollars_flagged_pct": round(float(fraud[fraud.flagged == 1].amount.sum() / max(fraud.amount.sum(), 1.0)), 3),
         "thresholds": {"tau1": s.TAU_1, "tau2": s.TAU_2}, "per_fraud_type": per_type}
     imp = sorted(zip(FEATURE_ORDER, clf.booster_.feature_importance("gain")), key=lambda x: -x[1])[:10]
-    card = {"version": version, "trained_at": datetime.now(timezone.utc).isoformat(), "train_seconds": round(time.time() - t0, 1),
+    card = {"version": version, "trained_at": datetime.now(UTC).isoformat(), "train_seconds": round(time.time() - t0, 1),
             "data": {"invoices": n, "train": len(tr), "calibration": len(va), "test": len(te), "tier2_train_pos": pos, "tier2_train_neg": neg,
                      "synthetic": True, "split": "temporal 65/15/20"},
             "algorithm": {"supervised": "LightGBM (scale_pos_weight, Platt-calibrated)", "unsupervised": "IsolationForest (top-5% tail)",

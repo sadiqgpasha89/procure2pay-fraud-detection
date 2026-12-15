@@ -114,7 +114,7 @@ class HybridIndex:
         self._embedder: Embedder | None = None
 
     @classmethod
-    def build(cls, docs: list[Document], embedder: Embedder | None = None, provider: str = "lexical") -> "HybridIndex":
+    def build(cls, docs: list[Document], embedder: Embedder | None = None, provider: str = "lexical") -> HybridIndex:
         chunks = [c for d in docs for c in chunk_document(d)]
         corpus = [f"{c.title}. {c.text}" for c in chunks]
         vec = TfidfVectorizer(ngram_range=(1, 2), sublinear_tf=True, stop_words="english", min_df=1)
@@ -128,7 +128,7 @@ class HybridIndex:
                      "provider": self.embed_provider}, directory / "index.joblib")
 
     @classmethod
-    def load(cls, directory: Path) -> "HybridIndex":
+    def load(cls, directory: Path) -> HybridIndex:
         d = joblib.load(directory / "index.joblib")
         return cls([Chunk(**c) for c in d["chunks"]], d["vec"], d["tfidf"], d["dense"], d["provider"])
 

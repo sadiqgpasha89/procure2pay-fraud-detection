@@ -11,9 +11,8 @@ from typing import Any
 
 from fastmcp import FastMCP
 
-from p2p.common.fx import FxError, get_doa, get_normaliser
-
 from p2p.common.evidence import content_hash, make_evidence
+from p2p.common.fx import FxError, get_doa, get_normaliser
 from p2p.common.security import mask_iban, mask_phone, mask_tax_id
 from p2p.data.repository import Warehouse, open_warehouse
 from p2p.mcp_servers.common import build_asgi
@@ -155,7 +154,7 @@ def find_related_invoices(invoice_id: str) -> dict:
     comp = [i for i in prior if i.invoice_date >= t - timedelta(hours=24) and i.cost_center == inv.cost_center]
     comp_base = [base(i) for i in comp]
     total_24h = round(cur + sum(b for b in comp_base if b is not None), 2) if cur is not None else None
-    row = lambda i: {"invoice_id": i.invoice_id, "invoice_number": i.invoice_number, "date": i.invoice_date.isoformat(), "total_amount": i.total_amount, "currency": i.currency}  # noqa: E731
+    row = lambda i: {"invoice_id": i.invoice_id, "invoice_number": i.invoice_number, "date": i.invoice_date.isoformat(), "total_amount": i.total_amount, "currency": i.currency}
     return {"same_invoice_number": [row(i) for i in dup_num], "same_amount_within_7d": [row(i) for i in near],
             "companions_within_24h_same_cost_center": [row(i) for i in comp], "combined_24h_total_including_current": total_24h,
             "amounts_in": fx.base, "companions_without_usable_fx_rate": sum(b is None for b in comp_base),
@@ -182,7 +181,7 @@ def _resolve(record_id: str) -> Any | None:
 
 
 def _gr(w: Warehouse, gr_id: str):
-    with w._conn() as c:  # noqa: SLF001 - read-only lookup by primary key
+    with w._conn() as c:
         row = c.execute("SELECT body FROM goods_receipts WHERE gr_id=?", (gr_id,)).fetchone()
     from p2p.common.models import GoodsReceipt
     return GoodsReceipt.model_validate_json(row["body"]) if row else None

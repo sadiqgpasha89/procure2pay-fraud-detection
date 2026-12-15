@@ -26,4 +26,4 @@ test-e2e:             ## boots the full stack with auth enabled (needs free port
 compose:
 	docker compose -f deploy/docker/docker-compose.yml up --build
 lint:
-	$(PY) -m ruff check src tests
+	$(PY) -m ruff check src tests deploy/scripts

@@ -1,9 +1,8 @@
-import asyncio
 
 import pytest
 
-from p2p.rag.index import HybridIndex, chunk_document
 from p2p.common.models import Document
+from p2p.rag.index import chunk_document
 
 
 @pytest.fixture(scope="module")
@@ -55,6 +54,7 @@ def test_erp_tools_are_point_in_time_and_evidence_verifies(world, by_type, monke
 def test_agents_can_never_reach_ground_truth_labels():
     """Structural guarantee: the label store is imported only by training/evaluation code — never by tools or agents."""
     import inspect
+
     import p2p.agents.investigator as inv
     import p2p.agents.reference_llm as ref
     import p2p.agents.specialists as spec

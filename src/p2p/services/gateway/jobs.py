@@ -35,7 +35,22 @@ from typing import Any, Protocol
 
 import structlog
 from prometheus_client import Gauge
-from sqlalchemy import Column, Engine, Float, Integer, MetaData, String, Table, Text, create_engine, delete, inspect, select, text, update
+from sqlalchemy import (
+    Column,
+    Engine,
+    Float,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    Text,
+    create_engine,
+    delete,
+    inspect,
+    select,
+    text,
+    update,
+)
 
 from p2p.common.models import CaseDossier, Decision, InvestigationRequest
 from p2p.common.outbox import AuditOutbox

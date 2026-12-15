@@ -33,7 +33,7 @@ from p2p.common.models import Action, CaseDossier, Decision, InvestigationReques
 from p2p.common.ops import DECISIONS, REQUEST_LATENCY, configure_logging, http_client, metrics_endpoint
 from p2p.common.outbox import OutboxDispatcher
 from p2p.services.gateway.investigator_client import InvestigatorClient
-from p2p.services.gateway.jobs import DEAD, TERMINAL, DecisionStore, InvestigationQueue, InvestigationWorker
+from p2p.services.gateway.jobs import DEAD, DecisionStore, InvestigationQueue, InvestigationWorker
 
 log = structlog.get_logger(__name__)
 NAMESPACE = uuid.UUID("6f1c2f1e-0a54-5b1e-9a43-70f2a7d1c001")

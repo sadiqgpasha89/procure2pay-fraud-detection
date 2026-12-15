@@ -24,7 +24,9 @@ def test_scoring_service_routes_each_scenario(scoring_client, by_type, labels):
 
 
 def test_scoring_p99_latency_budget(scoring_client, by_type):
-    import numpy as np, time
+    import time
+
+    import numpy as np
     ts = []
     for iid in by_type["LEGIT"][-120:]:
         t = time.perf_counter(); scoring_client.post("/v1/score", json={"invoice_id": iid}); ts.append((time.perf_counter() - t) * 1000)
@@ -48,7 +50,14 @@ def test_case_service_lifecycle_and_kpis(world, engine, by_type, monkeypatch, tm
     monkeypatch.setenv("CASE_DB_URL", f"sqlite:///{tmp_path}/cases.sqlite")  # isolated from any e2e run sharing the session dir
     monkeypatch.setenv("AUDIT_URL", "http://127.0.0.1:1")  # audit unreachable: the disposition is recorded but not final (see test_audit_fail_closed)
     reset_settings_cache()
-    from p2p.common.models import CaseDossier, Action, RiskAssessment, RiskClass, TransactionIdentifiers, GraphFindings
+    from p2p.common.models import (
+        Action,
+        CaseDossier,
+        GraphFindings,
+        RiskAssessment,
+        RiskClass,
+        TransactionIdentifiers,
+    )
     from p2p.services.case.app import app
     sc = engine.score(by_type["SHELL_VENDOR"][0])
     with TestClient(app) as c:
@@ -67,6 +76,7 @@ def test_case_service_lifecycle_and_kpis(world, engine, by_type, monkeypatch, tm
         assert c.post(f"/v1/cases/{case['case_id']}/disposition", json={"decision": "FALSE_POSITIVE", "rationale": "r"}).status_code == 409
         # once the ledger acknowledges (simulated by publishing against an in-process audit stand-in) the case is final and counted
         import asyncio
+
         from p2p.services.audit.ledger import FileSink, Ledger
         led = Ledger(FileSink(tmp_path / "ledger.jsonl"))
 

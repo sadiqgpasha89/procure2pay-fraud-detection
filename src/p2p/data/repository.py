@@ -19,7 +19,13 @@ from datetime import datetime
 from pathlib import Path
 
 from p2p.common.models import (
-    BankChange, Document, Employee, GoodsReceipt, Invoice, PurchaseOrder, Vendor,
+    BankChange,
+    Document,
+    Employee,
+    GoodsReceipt,
+    Invoice,
+    PurchaseOrder,
+    Vendor,
 )
 
 ISO = "%Y-%m-%dT%H:%M:%S"
@@ -86,7 +92,7 @@ class Warehouse(_Base):
     def load(self, *, vendors: Iterable[Vendor], employees: Iterable[Employee], pos: Iterable[PurchaseOrder],
              grs: Iterable[GoodsReceipt], invoices: Iterable[Invoice], bank_changes: Iterable[BankChange],
              documents: Iterable[Document], labels: Iterable[tuple[str, int, str]]) -> None:
-        dump = lambda m: m.model_dump_json()  # noqa: E731
+        dump = lambda m: m.model_dump_json()
         with self._conn() as c:
             c.executemany("INSERT INTO vendors VALUES (?,?)", [(v.vendor_id, dump(v)) for v in vendors])
             c.executemany("INSERT INTO employees VALUES (?,?)", [(e.employee_id, dump(e)) for e in employees])

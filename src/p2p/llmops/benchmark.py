@@ -98,7 +98,8 @@ async def run(args: argparse.Namespace) -> dict:
         out["hot_path_wall_seconds"] = round(time.time() - t0, 1)
         deadline = time.time() + args.investigation_timeout
         while time.time() < deadline:
-            if (await h.get(f"{s.GATEWAY_URL}/v1/pending")).json()["background_investigations"] == 0:
+            by_state = (await h.get(f"{s.GATEWAY_URL}/v1/pending")).json()["investigations"]["by_state"]
+            if by_state["PENDING"] + by_state["RUNNING"] == 0:  # the durable queue (not an in-process counter) is the source of truth
                 break
             await asyncio.sleep(1.0)
         cases = {c["invoice_id"]: c for c in (await h.get(f"{s.CASE_URL}/v1/cases?limit=1000")).json()}
