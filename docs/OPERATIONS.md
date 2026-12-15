@@ -40,7 +40,7 @@ a 90-day automatic rotation; old versions must stay enabled for decrypt). Keep t
 ## 3. First deployment (two phases)
 
 1. `terraform apply` with `state_dsn_provisioned=false`: database, secret container, IAM. No services are deployed.
-2. An operator with Cloud SQL admin rights runs the Cloud SQL Auth Proxy with IAM authentication (no stored admin password) and:
+2. An operator with Cloud SQL admin rights (`pip install ".[gcp]"`, which provides the PostgreSQL driver) runs the Cloud SQL Auth Proxy with IAM authentication (no stored admin password) and:
    `python -m p2p.ops.rotate_db_credentials provision --instance-connection-name PROJECT:REGION:INSTANCE --admin-user you@example.com`
    This creates `p2p_owner` (NOLOGIN group that owns all objects), `p2p_a` and `p2p_b`, sets a random password on `p2p_a` (sent as a SCRAM verifier, so the
    database log never holds the plaintext), proves it can connect and act as `p2p_owner`, and only then adds the first secret version over stdin. The

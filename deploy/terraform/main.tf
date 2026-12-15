@@ -251,7 +251,9 @@ resource "google_project_iam_member" "sql_client" {
 # CONTAINER (metadata) and IAM; `python -m p2p.ops.rotate_db_credentials provision|rotate` creates the users and writes the secret versions (docs/OPERATIONS.md).
 resource "google_secret_manager_secret" "state_dsn" { # full SQLAlchemy DSN, injected as CASE_DB_URL / DECISION_DB_URL; versions are added out of band
   secret_id = "p2p-state-dsn"
-  replication { auto {} }
+  replication {
+    auto {}
+  }
   labels = { rotation = "dual-user", managed-versions = "out-of-band" }
 }
 resource "google_secret_manager_secret_iam_member" "dsn_provisioner" {
@@ -350,8 +352,8 @@ resource "google_cloud_run_v2_service" "svc" {
       }
       dynamic "env" {
         for_each = {
-          SCORING_URL = local.urls["scoring"], CASE_URL = local.urls["case"], AUDIT_URL = local.urls["audit"],
-          MCP_ERP_URL = "${local.urls["mcp-erp"]}/mcp", MCP_GRAPH_URL = "${local.urls["mcp-graph"]}/mcp", MCP_KNOWLEDGE_URL = "${local.urls["mcp-knowledge"]}/mcp",
+          SCORING_URL       = local.urls["scoring"], CASE_URL = local.urls["case"], AUDIT_URL = local.urls["audit"],
+          MCP_ERP_URL       = "${local.urls["mcp-erp"]}/mcp", MCP_GRAPH_URL = "${local.urls["mcp-graph"]}/mcp", MCP_KNOWLEDGE_URL = "${local.urls["mcp-knowledge"]}/mcp",
           GRAPH_ANALYST_URL = local.urls["graph-analyst"], DOC_AUDITOR_URL = local.urls["doc-auditor"], INVESTIGATOR_URL = local.urls["investigator"],
         }
         content {
