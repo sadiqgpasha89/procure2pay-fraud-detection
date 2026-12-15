@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4.2.2
+      - uses: actions/checkout@v7.0.1
         with: { persist-credentials: false }
       - uses: actions/setup-python@v5.6.0
         with: { python-version: "${{ env.PYTHON_VERSION }}", cache: pip, cache-dependency-path: pyproject.toml }
@@ -56,7 +56,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4.2.2
+      - uses: actions/checkout@v7.0.1
         with: { persist-credentials: false }
       - uses: actions/setup-python@v5.6.0
         with: { python-version: "${{ env.PYTHON_VERSION }}", cache: pip, cache-dependency-path: pyproject.toml }
@@ -87,7 +87,7 @@ jobs:
       DATA_DIR: ${{ github.workspace }}/ci-data
       AUTH_MODE: shared
     steps:
-      - uses: actions/checkout@v4.2.2
+      - uses: actions/checkout@v7.0.1
         with: { persist-credentials: false }
       - uses: actions/setup-python@v5.6.0
         with: { python-version: "${{ env.PYTHON_VERSION }}", cache: pip, cache-dependency-path: pyproject.toml }
@@ -127,7 +127,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4.2.2
+      - uses: actions/checkout@v7.0.1
         with: { persist-credentials: false }
       - name: Compose file is valid
         run: docker compose -f deploy/docker/docker-compose.yml config --quiet
@@ -145,7 +145,7 @@ jobs:
       run:
         working-directory: deploy/terraform
     steps:
-      - uses: actions/checkout@v4.2.2
+      - uses: actions/checkout@v7.0.1
         with: { persist-credentials: false }
       - uses: hashicorp/setup-terraform@v3.1.2
         with: { terraform_version: "1.9.8", terraform_wrapper: false }
@@ -177,7 +177,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4.2.2
+      - uses: actions/checkout@v7.0.1
         with: { persist-credentials: false }
       - uses: actions/setup-python@v5.6.0
         with: { python-version: "${{ env.PYTHON_VERSION }}", cache: pip, cache-dependency-path: pyproject.toml }
