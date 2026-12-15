@@ -15,15 +15,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
-from pydantic import BaseModel
+from fastapi.responses import HTMLResponse, JSONResponse, Response
+from pydantic import BaseModel, Field
 from sqlalchemy import JSON, DateTime, Float, String, create_engine, select, update
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from p2p.common.config import get_settings
 from p2p.common.identity import IdentityMiddleware, principal_of, validate_runtime
 from p2p.common.models import CaseDossier, CaseStatus, Disposition, ScoringResult
-from p2p.common.ops import configure_logging, http_client, metrics_endpoint
+from p2p.common.ops import SecurityHeadersMiddleware, configure_logging, http_client, metrics_endpoint
 from p2p.common.outbox import AuditOutbox, OutboxDispatcher
 
 INVESTIGATOR_HOURS_PER_FALSE_POSITIVE = 0.75
@@ -58,9 +58,12 @@ class CaseRow(Base):
     accepted_recommendation: Mapped[int | None] = mapped_column(nullable=True)
 
 
+ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$"  # identifiers are opaque tokens, never markup (defence in depth; the console also renders them as text)
+
+
 class NewCase(BaseModel):
-    invoice_id: str
-    vendor_id: str
+    invoice_id: str = Field(pattern=ID_PATTERN)
+    vendor_id: str = Field(pattern=ID_PATTERN)
     amount: float
     scoring: ScoringResult
 
@@ -271,9 +274,25 @@ def metrics() -> dict:
     }
 
 
+STATIC = Path(__file__).parent / "static"
+STATIC_TYPES = {"console.js": "text/javascript; charset=utf-8", "console.css": "text/css; charset=utf-8"}
+
+
 @app.get("/", response_class=HTMLResponse)
 def ui() -> str:
-    return (Path(__file__).parent / "ui.html").read_text(encoding="utf-8")
+    return (STATIC / "console.html").read_text(encoding="utf-8")
 
 
+@app.get("/static/console.js")
+def console_js() -> Response:
+    """The console's script and stylesheet are separate fixed routes (no path parameter) so the CSP can forbid inline script and style entirely."""
+    return Response((STATIC / "console.js").read_bytes(), media_type=STATIC_TYPES["console.js"])
+
+
+@app.get("/static/console.css")
+def console_css() -> Response:
+    return Response((STATIC / "console.css").read_bytes(), media_type=STATIC_TYPES["console.css"])
+
+
+app.add_middleware(SecurityHeadersMiddleware, csp_paths=("/static/",))
 app.add_middleware(IdentityMiddleware, service="case")

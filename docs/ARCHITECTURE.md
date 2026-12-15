@@ -122,6 +122,13 @@ Data note: `PurchaseOrder.second_approved_by` is a new optional field. Records i
 - **GCP.** Terraform no longer provisions a shared secret or binds any public principal: each service runs as its own service account in `AUTH_MODE=oidc`, `roles/run.invoker` is granted per caller (`local.callers`, mirroring `POLICY`), non-edge services use internal-only ingress, the gateway and console sit behind a load balancer (the console behind IAP). Not run through `terraform validate` here (no binary available): review the plan.
 - PII (tax id, IBAN, phone) is masked in tool output; graph results redact shared values for employee links. Tool allow-lists per agent plus a `before_tool_callback` audit log.
 
+### Investigator console (browser)
+ERP-, dossier- and request-derived strings are attacker-influenced, so the console never treats them as markup:
+- It renders only through DOM APIs (`createElement`, `textContent`, text nodes). The `el()` helper accepts no arbitrary attributes, and there is no `innerHTML`, no inline handler and no inline script or style (`static/console.{html,js,css}`).
+- Every response carries `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; ... frame-ancestors 'none'; require-trusted-types-for 'script'`, plus `nosniff`, `no-referrer` and `no-store`. A missed sink therefore fails closed in the browser.
+- `invoice_id` / `vendor_id` must match `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$` and rationale/analyst lengths are capped at the API boundary.
+- `tests/unit/test_console_xss.py` drives the real console in Chrome/Chromium (playwright; skipped if none is installed, set `P2P_CHROME`) with hostile identifiers, dossier fields, evidence claims, actors and server errors, and asserts nothing executes and no injected nodes exist.
+
 ## 7. Scaling notes
 
 Hot path is stateless except SQLite (read-only) → horizontal. Replace `Warehouse` with BigQuery for history and Memorystore/Bigtable for online aggregates before exceeding a single node's page cache. Ingest from Pub/Sub by publishing invoice events to the gateway (or a push subscription). For >1 gateway instance set `DECISION_DB_URL` to Cloud SQL (already supported). Audit is intentionally a singleton; shard by entity code if one chain becomes the bottleneck.
