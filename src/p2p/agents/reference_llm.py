@@ -195,7 +195,8 @@ class ReferenceLlm(BaseLlm):
                 if h["doc_type"] != "CONTRACT":
                     continue
                 cap = re.search(rf"{re.escape(line.get('item_code', '@'))}[^$]*price cap of \$([\d.,]+)", h["text"])
-                if cap and line.get("unit_price") and line["unit_price"] > float(cap.group(1).replace(",", "")) * 1.02:
+                # contract caps are quoted in dollars: a unit price in another currency is not comparable with them and is never compared as if at parity
+                if cap and line.get("unit_price") and inv.get("currency", "USD") == "USD" and line["unit_price"] > float(cap.group(1).replace(",", "")) * 1.02:
                     out.append(Finding(kind="CONTRACT_PRICE_EXCEEDED", severity="HIGH", evidence=ev,
                                        claim=f"Unit price ${line['unit_price']:,.2f} for {line['item_code']} exceeds the contractual cap of ${cap.group(1)} ({h['record_id']})."))
                 if "No master supply agreement" in h["text"]:

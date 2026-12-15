@@ -38,8 +38,14 @@ def clean(wh, builder, by_type):
     pytest.fail("no clean legit invoice in the synthetic world")
 
 
+def renorm(tx):
+    """Tests mutate a built TxContext; the base-currency view must follow the mutation exactly as the builder would have produced it."""
+    from p2p.common.fx import get_doa, get_normaliser
+    return dataclasses.replace(tx, norm=get_normaliser().normalise(tx.invoice, tx.po, tx.gr, get_doa()))
+
+
 def _viol(tx):
-    return set(RuleEngine().evaluate(tx).violations)
+    return set(RuleEngine().evaluate(renorm(tx)).violations)
 
 
 def test_clean_invoice_passes(clean):
@@ -58,14 +64,14 @@ def test_unknown_po_vendor_mismatch_future_po_and_bad_amount(clean):
     assert "PO_INVALID" in _viol(dataclasses.replace(clean, po=clean.po.model_copy(update={"vendor_id": "V-OTHER"})))
     assert "PO_INVALID" in _viol(dataclasses.replace(clean, po=clean.po.model_copy(update={"issued_at": inv.invoice_date + timedelta(days=1)})))
     assert "PO_INVALID" in _viol(dataclasses.replace(clean, po=clean.po.model_copy(update={"amount": 0.0})))
-    assert "PO_INVALID" in _viol(dataclasses.replace(clean, po=clean.po.model_copy(update={"currency": "XXX"})))
+    assert "CURRENCY_MISMATCH" in _viol(dataclasses.replace(clean, po=clean.po.model_copy(update={"currency": "EUR"})))  # was PO_INVALID: now its own control, with the economic variance
 
 
 def test_missing_late_and_short_goods_receipt(clean):
     code = "GOODS_RECEIPT_MISSING_LATE_OR_SHORT"
     assert code in _viol(dataclasses.replace(clean, gr=None))
     late = dataclasses.replace(clean, gr=None, gr_late=clean.gr.model_copy(update={"received_at": clean.invoice.invoice_date + timedelta(days=2)}))
-    r = RuleEngine().evaluate(late)
+    r = RuleEngine().evaluate(renorm(late))
     assert code in r.violations and "after the invoice date" in " ".join(r.messages)
     short = dataclasses.replace(clean, gr=clean.gr.model_copy(update={"received_amount": clean.invoice.total_amount * 0.80}))
     assert code in _viol(short)
@@ -110,7 +116,7 @@ def test_a_crashing_mandatory_rule_fails_closed(clean, rule_cls, monkeypatch):
 def test_one_crashing_rule_does_not_hide_other_violations(clean, monkeypatch):
     monkeypatch.setattr(PurchaseOrderRequired, "check", lambda self, tx: (_ for _ in ()).throw(ValueError("x")))
     tx = dataclasses.replace(clean, po=clean.po.model_copy(update={"approved_by": clean.po.created_by}))
-    r = RuleEngine().evaluate(tx)
+    r = RuleEngine().evaluate(renorm(tx))
     assert r.incomplete and r.is_blocked and "PO_NOT_APPROVED_OR_SOD_VIOLATION" in r.violations
 
 

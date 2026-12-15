@@ -1,7 +1,7 @@
 """Tier 1 — deterministic policy engine. Pure functions over (entities, features); ~microseconds.
 
 Two kinds of rule live here, all mandatory (a failure blocks, and a rule that cannot be evaluated forces manual review, never a pass):
-  * fraud signals: exact duplicate, bank-change freeze, sanctions, PO ceiling, split invoices
+  * fraud signals: exact duplicate, bank-change freeze, sanctions, PO ceiling, split invoices (all amounts compared in the base currency at an approved FX rate)
   * non-waivable P2P controls (POL-001, POL-002): purchase order required and valid, approved by someone other than its creator, goods receipt
     present, posted before the invoice and covering the invoice, and two approvers at or above the dual-approval limit
 
@@ -14,16 +14,26 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 import structlog
 
 from p2p.common.config import Settings, get_settings
+from p2p.common.fx import DoaPolicy, Money
 from p2p.common.models import Tier1Result
 from p2p.features.builder import TxContext
 
 log = structlog.get_logger(__name__)
+
+
+class ControlUnavailable(Exception):
+    """A control cannot be evaluated for a known, specific reason (e.g. no approved FX rate). The result is `incomplete`: held for manual review,
+    never treated as a pass, and the reason is reported to the reviewer as is."""
+
+
+def _m(m: Money | None) -> str:
+    return m.describe() if m else "n/a"
 
 
 class Rule(Protocol):
@@ -73,23 +83,26 @@ class PoCeiling:
     description: str = "Invoice exceeds PO amount by more than the hard tolerance."
 
     def check(self, tx: TxContext) -> str | None:
-        v = tx.features["po_variance_ratio"]
-        if tx.po and v > self.tolerance:
-            return (f"Invoice ${tx.invoice.total_amount:,.2f} exceeds PO {tx.po.po_id} (${tx.po.amount:,.2f}) by {v:.1%} "
+        n = tx.norm
+        if not (tx.po and n and n.ok and n.po_variance is not None):
+            return None  # not computable: reported by FX_NORMALISATION_UNAVAILABLE / PO_MISSING
+        if n.po_variance > self.tolerance:
+            return (f"Invoice {_m(n.invoice)} exceeds PO {tx.po.po_id} ({_m(n.purchase_order)}) by {n.po_variance:.1%} in {n.base_currency} "
                     f"(ceiling {self.tolerance:.0%}).")
         return None
 
 
 @dataclass
 class SplitInvoice:
-    limit: float = 50_000.0
+    doa: DoaPolicy = field(default_factory=DoaPolicy)  # limits are per legal entity, in the base currency
     name: str = "THRESHOLD_PROXIMITY_SPLIT_DETECTED"
     description: str = "Invoice sits under the dual-approval limit but same-day companions push the total over it."
 
     def check(self, tx: TxContext) -> str | None:
-        if tx.features["smurfing_pattern"]:
-            return (f"Invoice ${tx.invoice.total_amount:,.2f} is below ${self.limit:,.0f}, but 24h spend for this vendor/cost-centre is "
-                    f"${tx.features['rolling_24h_spend_ratio'] * self.limit:,.2f}.")
+        n = tx.norm
+        if n and n.ok and tx.features["smurfing_pattern"]:
+            return (f"Invoice {_m(n.invoice)} is below the {n.legal_entity} approval limit of {n.approval_limit:,.0f} {n.base_currency}, but 24h spend for this "
+                    f"vendor/cost-centre is {tx.features['rolling_24h_spend_ratio'] * n.approval_limit:,.2f} {n.base_currency}.")
         return None
 
 
@@ -122,8 +135,6 @@ class PurchaseOrderValid:
             problems.append(f"PO amount {po.amount!r} is not positive")
         if po.issued_at > inv.invoice_date:
             problems.append(f"PO issued {po.issued_at:%Y-%m-%d} after the invoice date {inv.invoice_date:%Y-%m-%d}")
-        if po.currency != inv.currency:
-            problems.append(f"PO currency {po.currency} differs from invoice currency {inv.currency}")
         return f"Purchase order {po.po_id} is not valid for this invoice: " + "; ".join(problems) + "." if problems else None
 
 
@@ -141,9 +152,10 @@ class GoodsReceiptThreeWayMatch:
             if tx.gr_late is not None:
                 return f"Goods receipt {tx.gr_late.gr_id} was posted {tx.gr_late.received_at:%Y-%m-%d}, after the invoice date {inv.invoice_date:%Y-%m-%d}."
             return f"No goods receipt exists for purchase order {po.po_id}; the invoice must be held until receipt is confirmed."
-        if inv.total_amount > 0 and tx.gr.received_amount / inv.total_amount < self.min_coverage:
-            return (f"Goods receipt {tx.gr.gr_id} covers ${tx.gr.received_amount:,.2f} of a ${inv.total_amount:,.2f} invoice "
-                    f"({tx.gr.received_amount / inv.total_amount:.0%}; minimum {self.min_coverage:.0%}).")
+        n = tx.norm
+        if n and n.ok and n.goods_receipt and n.invoice.base_amount > 0 and n.goods_receipt.base_amount / n.invoice.base_amount < self.min_coverage:
+            cov = n.goods_receipt.base_amount / n.invoice.base_amount
+            return (f"Goods receipt {tx.gr.gr_id} covers {_m(n.goods_receipt)} of a {_m(n.invoice)} invoice ({cov:.0%}; minimum {self.min_coverage:.0%}).")
         return None
 
 
@@ -165,28 +177,67 @@ class PurchaseOrderApproval:
 
 @dataclass
 class DualApproval:
-    limit: float = 50_000.0
+    doa: DoaPolicy = field(default_factory=DoaPolicy)  # limit per legal entity, in the base currency
     name: str = "DUAL_APPROVAL_REQUIRED"
     description: str = "Payments at or above the limit need two distinct approvers, neither of them the PO creator (POL-002)."
 
     def check(self, tx: TxContext) -> str | None:
-        po, inv = tx.po, tx.invoice
-        if po is None or max(inv.total_amount, po.amount or 0.0) < self.limit:
+        po, n = tx.po, tx.norm
+        if po is None or n is None or not n.ok:
+            return None  # no PO: PO_MISSING; no usable amounts: FX_NORMALISATION_UNAVAILABLE
+        biggest = max(n.invoice.base_amount, n.purchase_order.base_amount if n.purchase_order else 0.0)
+        if biggest < n.approval_limit:
             return None
         first, second = po.approved_by, po.second_approved_by
         if not second:
-            return f"Amount ${max(inv.total_amount, po.amount or 0.0):,.2f} is at or above ${self.limit:,.0f} but purchase order {po.po_id} records no second approver."
+            return (f"Amount {biggest:,.2f} {n.base_currency} ({_m(n.invoice)}) is at or above the {n.legal_entity} approval limit of {n.approval_limit:,.0f} {n.base_currency} "
+                    f"but purchase order {po.po_id} records no second approver.")
         if second == first or second == po.created_by:
             return f"Second approver {second} of purchase order {po.po_id} is not independent of the first approver or the creator."
+        return None
+
+
+@dataclass
+class FxNormalisation:
+    """Every amount comparison and approval limit needs the invoice, its PO and its history in the base currency at an approved, current rate.
+    If that is impossible (unsupported currency, missing or stale rate) the control cannot run: the transaction is held, never approved at assumed parity."""
+
+    base_currency: str = "USD"
+    supported: tuple = ()
+    max_age_days: int = 4
+    name: str = "FX_NORMALISATION_UNAVAILABLE"
+    description: str = "Amounts must be convertible to the base currency at an approved, current FX rate (unsupported currency, missing or stale rate → hold)."
+
+    def check(self, tx: TxContext) -> str | None:
+        n = tx.norm
+        if n is None:
+            raise ControlUnavailable("no currency normalisation was computed for this transaction")
+        if n.error_code:
+            raise ControlUnavailable(f"{n.error_code}: {n.error}. Amounts cannot be compared with the PO or approval limits in {n.base_currency}; manual review required.")
+        return None
+
+
+@dataclass
+class CurrencyMismatch:
+    name: str = "CURRENCY_MISMATCH"
+    description: str = "The purchase order and the invoice must be in the same currency; parity is never assumed."
+
+    def check(self, tx: TxContext) -> str | None:
+        n = tx.norm
+        if n and n.currency_mismatch and n.invoice and n.purchase_order:
+            var = f"; at the approved rate the invoice differs from the PO by {n.po_variance:+.1%}" if n.po_variance is not None else ""
+            return f"Invoice is in {n.invoice.currency} but purchase order {tx.po.po_id} is in {n.purchase_order.currency}{var}."
         return None
 
 
 def default_rules(s: Settings | None = None) -> list[Rule]:
     s = s or get_settings()
     return [ExactDuplicateInvoice(), BankChangeFreeze(s.BANK_FREEZE_HOURS), SanctionsHit(),
-            PoCeiling(s.PO_VARIANCE_TOLERANCE), SplitInvoice(s.DUAL_APPROVAL_LIMIT),
+            PoCeiling(s.PO_VARIANCE_TOLERANCE), SplitInvoice(s.doa_policy),
             PurchaseOrderRequired(), PurchaseOrderValid(), GoodsReceiptThreeWayMatch(s.GR_MIN_COVERAGE),
-            PurchaseOrderApproval(), DualApproval(s.DUAL_APPROVAL_LIMIT)]
+            PurchaseOrderApproval(), DualApproval(s.doa_policy),
+            FxNormalisation(s.BASE_CURRENCY.upper(), tuple(sorted(c.strip().upper() for c in s.SUPPORTED_CURRENCIES.split(",") if c.strip())), s.FX_MAX_AGE_DAYS),
+            CurrencyMismatch()]
 
 
 POLICY_PACK = "p2p-tier1-2026.1"
@@ -214,6 +265,9 @@ class RuleEngine:
                 if (m := r.check(tx)):
                     names.append(r.name)
                     msgs.append(m)
+            except ControlUnavailable as exc:  # a known reason this control cannot run: held for review, with the reason shown to the reviewer
+                errors.append(r.name)
+                msgs.append(str(exc))
             except Exception as exc:  # noqa: BLE001  fail closed: this control did not run, so the invoice cannot be called compliant
                 log.error("rule_error", rule=r.name, error=str(exc))
                 errors.append(r.name)

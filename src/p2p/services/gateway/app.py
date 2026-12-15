@@ -138,6 +138,15 @@ def _decision_event_id(key: str) -> str:
     return f"DECISION:{key}"  # stable per invoice: the ledger keeps exactly one block per decision however often this is retried
 
 
+def decision_event(sc: ScoringResult, key: str, action: Action) -> dict:
+    """The audit record of a decision: what was decided, why (rules, score, model, policy version) and on which amounts: the original amount and currency,
+    the base-currency equivalent, and the FX rate with its source and version, so the decision can be reproduced and defended later."""
+    return {"event_type": f"DECISION_{sc.route.value}", "record_id": sc.invoice_id, "event_id": _decision_event_id(key), "payload": {
+        "action": action.value, "violations": sc.tier1.violations, "score": sc.tier2.composite_score if sc.tier2 else None,
+        "model_version": sc.tier2.model_version if sc.tier2 else None, "idempotency_key": key, "policy_version": sc.tier1.policy_version,
+        "amounts": sc.normalisation.audit_summary() if sc.normalisation else None}}
+
+
 def _processing_response(invoice_id: str, key: str) -> JSONResponse:
     return JSONResponse(status_code=503, headers={"Retry-After": "2"}, content={
         "status": "PROCESSING", "retryable": True, "invoice_id": invoice_id, "idempotency_key": key, "payment_release_allowed": False,
@@ -204,9 +213,7 @@ async def evaluate(req: EvaluateRequest):
         d = Decision(invoice_id=sc.invoice_id, vendor_id=sc.vendor_id, idempotency_key=key, final_action=action, route=sc.route, scoring=sc,
                      case_id=case_id, requires_human_signoff=sc.route is not Route.APPROVE, audit_hash="", audit_status="PENDING",
                      total_latency_ms=round((time.perf_counter() - t0) * 1000, 2))
-        event = {"event_type": f"DECISION_{sc.route.value}", "record_id": sc.invoice_id, "event_id": _decision_event_id(key), "payload": {
-            "action": action.value, "violations": sc.tier1.violations, "score": sc.tier2.composite_score if sc.tier2 else None,
-            "model_version": sc.tier2.model_version if sc.tier2 else None, "idempotency_key": key, "policy_version": sc.tier1.policy_version}}
+        event = decision_event(sc, key, action)
         job = InvestigationRequest(case_id=case_id, invoice_id=sc.invoice_id, vendor_id=sc.vendor_id, amount=sc.amount, po_reference=sc.po_reference, scoring=sc) if case_id else None
         committed = await asyncio.to_thread(store.decide, d, [event], job, max_attempts=s.INVESTIGATION_MAX_ATTEMPTS)
     except BaseException:

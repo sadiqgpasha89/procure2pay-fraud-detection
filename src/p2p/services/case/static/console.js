@@ -16,7 +16,25 @@ function el(tag, props, ...kids) {
   return n;
 }
 const text = (s) => document.createTextNode(String(s ?? ''));
-const money = (v) => '$' + Number(v || 0).toLocaleString();
+const money = (v) => '$' + Number(v || 0).toLocaleString();  // queue column: always the base-currency amount (USD deployments)
+const fmt = (v, ccy) => Number(v || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ' + String(ccy ?? '');
+// Original amount and currency, the base-currency equivalent, and exactly which rate was used (value, effective date, source, version).
+function amountLine(c) {
+  const n = (c.dossier && c.dossier.normalisation) || (c.scoring && c.scoring.normalisation);
+  if (!n) return 'Amount: ' + fmt(c.amount, 'base currency');
+  if (!n.invoice) return 'Amount: ' + fmt(c.scoring.original_amount, c.scoring.original_currency) + ' — cannot be converted (' + n.error_code + '): ' + n.error;
+  const m = n.invoice;
+  const base = fmt(m.base_amount, m.base_currency);
+  return m.currency === m.base_currency ? 'Amount: ' + base
+    : 'Amount: ' + fmt(m.amount, m.currency) + ' ≈ ' + base + ' (rate ' + m.rate + ' effective ' + m.rate_date + ', ' + m.rate_source + ' ' + m.rate_version + ')';
+}
+function poLine(c) {
+  const n = (c.dossier && c.dossier.normalisation) || (c.scoring && c.scoring.normalisation);
+  if (!n || !n.purchase_order) return null;
+  return 'PO: ' + fmt(n.purchase_order.amount, n.purchase_order.currency) + (n.currency_mismatch ? ' — CURRENCY MISMATCH with the invoice' : '')
+    + (n.po_variance == null ? '' : ' · variance ' + (n.po_variance * 100).toFixed(1) + '% in ' + n.base_currency)
+    + ' · approval limit ' + fmt(n.approval_limit, n.base_currency) + ' (' + n.legal_entity + ')';
+}
 
 function showError(e) {
   const box = $('#err');
@@ -59,7 +77,7 @@ async function show(id) {
   document.querySelectorAll('tr.row').forEach((r) => r.classList.toggle('sel', r.dataset.id === id));
   const pane = $('#d');
   if (!d) {
-    pane.replaceChildren(el('b', {}, id), el('p', { class: 'kpi' }, (c.status === 'INVESTIGATION_FAILED' ? 'Investigation failed after all retries; an operator can requeue it. ' : 'Investigation running… ') + '(violations: ' + (c.violations.join(', ') || 'none') + ')'));
+    pane.replaceChildren(el('b', {}, id), el('p', { class: 'kpi' }, (c.status === 'INVESTIGATION_FAILED' ? 'Investigation failed after all retries; an operator can requeue it. ' : 'Investigation running… ') + '(violations: ' + (c.violations.join(', ') || 'none') + ')'), el('p', { class: 'kpi' }, amountLine(c)));
     return;
   }
   const status = c.status === 'DISPOSED'
@@ -71,6 +89,7 @@ async function show(id) {
           el('button', { on: { click: () => dispose(id, 'FALSE_POSITIVE', false) } }, 'False positive'));
   pane.replaceChildren(
     el('div', {}, el('b', {}, id), text(' · '), c.invoice_id, text(' · '), c.vendor_id, text(' · '), el('span', { class: 'pill' }, d.recommended_action)),
+    el('p', { class: 'kpi' }, amountLine(c), ...(poLine(c) ? [el('br'), poLine(c)] : [])),
     el('p', {}, d.agent_narrative),
     el('p', {}, el('b', {}, 'Rule violations: '), (d.risk_assessment.rule_violations.join(', ') || 'none'), el('br'),
       el('b', {}, 'Top drivers: '), (d.risk_assessment.top_contributing_factors.map((f) => f.feature + ' (' + f.shap_value + ')').join(', ') || '–')),

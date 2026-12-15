@@ -52,5 +52,8 @@ class ScoringEngine:
         t1 = self.rules.evaluate(tx)
         t2 = self.scorer.score(tx.features, fallback_penalty=self.breaker.risk_penalty())
         route = route_for(t1, t2)
-        return ScoringResult(invoice_id=invoice_id, vendor_id=tx.vendor.vendor_id, amount=tx.invoice.total_amount, po_reference=tx.invoice.po_id, route=route, tier1=t1, tier2=t2, features=tx.features,
+        n = tx.norm
+        return ScoringResult(invoice_id=invoice_id, vendor_id=tx.vendor.vendor_id, amount=n.invoice.base_amount if n and n.invoice and n.ok else 0.0,
+                             currency=n.base_currency if n else tx.invoice.currency, original_amount=tx.invoice.total_amount, original_currency=tx.invoice.currency,
+                             normalisation=n, po_reference=tx.invoice.po_id, route=route, tier1=t1, tier2=t2, features=tx.features,
                              total_latency_ms=round((time.perf_counter() - t0) * 1000, 3))

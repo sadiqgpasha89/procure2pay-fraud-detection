@@ -12,7 +12,8 @@ AMOUNT = re.compile(r"\$\s?[\d,]+(?:\.\d+)?")
 
 
 def template_narrative(facts: dict, findings: list[dict]) -> str:
-    parts = [f"Invoice {facts.get('invoice_id')} (${facts.get('amount', 0):,.2f}) from vendor {facts.get('vendor_id')} "
+    amount = facts.get("amount_text") or f"${facts.get('amount', 0):,.2f}"  # original amount and currency first, base-currency equivalent in brackets when different
+    parts = [f"Invoice {facts.get('invoice_id')} ({amount}) from vendor {facts.get('vendor_id')} "
              f"scored {facts.get('score', 0):.2f} ({facts.get('classification')})."]
     if facts.get("rule_violations"):
         parts.append("Deterministic controls tripped: " + ", ".join(facts["rule_violations"]) + ".")

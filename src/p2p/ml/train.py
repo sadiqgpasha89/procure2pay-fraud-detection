@@ -40,7 +40,7 @@ def build_frame(wh: Warehouse, labels: dict[str, tuple[int, str]]) -> pd.DataFra
     for iid in wh.invoice_ids():
         tx = fb.load(iid)
         t1 = rules.evaluate(tx)
-        rows.append({"invoice_id": iid, "vendor_id": tx.invoice.vendor_id, "ts": tx.invoice.invoice_date, "amount": tx.invoice.total_amount,
+        rows.append({"invoice_id": iid, "vendor_id": tx.invoice.vendor_id, "ts": tx.invoice.invoice_date, "amount": tx.norm.invoice.base_amount if tx.norm and tx.norm.ok else 0.0,  # base currency: the same conversion as online scoring (one builder)
                      "is_fraud": labels[iid][0], "fraud_type": labels[iid][1], "t1_blocked": int(t1.is_blocked), "t1_incomplete": int(t1.incomplete),
                      "t1_rules": "|".join(t1.violations), **tx.features})
     return pd.DataFrame(rows).sort_values(["ts", "invoice_id"]).reset_index(drop=True)

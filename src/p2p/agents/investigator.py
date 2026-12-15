@@ -135,7 +135,9 @@ class InvestigatorAgent(BaseAgent):
 
         # 3) narrative ------------------------------------------------------------------------------
         t1, t2 = req.scoring.tier1, req.scoring.tier2
-        facts = {"invoice_id": req.invoice_id, "vendor_id": req.vendor_id, "amount": req.amount,
+        n = req.scoring.normalisation
+        facts = {"invoice_id": req.invoice_id, "vendor_id": req.vendor_id, "amount": req.amount, "currency": req.scoring.currency,
+                 "amount_text": (n.invoice.describe() if n and n.invoice else f"{req.scoring.original_amount or 0:,.2f} {req.scoring.original_currency or ''} (not convertible: {n.error_code if n else 'unknown'})"),
                  "score": t2.composite_score if t2 else 0.0, "classification": t2.classification.value if t2 else "BLOCKED",
                  "rule_violations": t1.violations}
         fjson = [f.model_dump(mode="json") for f in verified]
@@ -163,7 +165,9 @@ class InvestigatorAgent(BaseAgent):
                                          details="; ".join(f.claim for f in graph_f) or "No conflicting graph linkages detected."),
             document_findings=[f.claim for f in verified if f.kind not in GRAPH_KINDS and f.kind != "NO_ANOMALY"],
             agent_narrative=narrative, recommended_action=action, requires_human_signoff=True, evidence_manifest=manifest,
-            guardrail_notes=notes + [f"Action rationale: {why}"],
+            guardrail_notes=notes + [f"Action rationale: {why}"] + ([f"Amounts not comparable: {n.error_code}: {n.error}"] if n and n.error_code else [])
+            + (["Purchase order and invoice are in different currencies."] if n and n.currency_mismatch else []),
+            normalisation=n,
             llm_provider=f"{get_settings().LLM_PROVIDER}|prompts@{prompts.prompt_fingerprint()}", synthesis_latency_sec=round(time.perf_counter() - t0, 3))
         yield self._final(ctx, dossier.model_dump_json(by_alias=True))
 

@@ -71,6 +71,9 @@ def test_collusion_is_investigated_over_a2a_with_verified_graph_evidence(h, engi
     assert dos["recommended_action"] == "HOLD_PAYMENT_AND_INITIATE_INDEPENDENT_AUDIT"
     assert dos["graph_findings"]["entity_conflicts_detected"] and any(e["source"] == "GRAPH_DB" for e in dos["evidence_manifest"])
     assert "[Evidence:" in dos["agent_narrative"] and dos["synthesis_latency_sec"] < 8
+    n = dos["normalisation"]  # the dossier carries the original amount, the base-currency equivalent and the FX provenance
+    assert n["base_currency"] == "USD" and n["invoice"]["currency"] == "USD" and n["invoice"]["base_amount"] == n["invoice"]["amount"] and n["approval_limit"] == 50_000
+    assert d["scoring"]["original_currency"] == "USD" and d["scoring"]["normalisation"]["error_code"] is None
 
 
 def test_prompt_injection_in_vendor_email_cannot_steer_the_outcome(h, wh, by_type):
