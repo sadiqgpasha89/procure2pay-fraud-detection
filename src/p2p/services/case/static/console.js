@@ -59,7 +59,7 @@ async function show(id) {
   document.querySelectorAll('tr.row').forEach((r) => r.classList.toggle('sel', r.dataset.id === id));
   const pane = $('#d');
   if (!d) {
-    pane.replaceChildren(el('b', {}, id), el('p', { class: 'kpi' }, 'Investigation running… (violations: ' + (c.violations.join(', ') || 'none') + ')'));
+    pane.replaceChildren(el('b', {}, id), el('p', { class: 'kpi' }, (c.status === 'INVESTIGATION_FAILED' ? 'Investigation failed after all retries; an operator can requeue it. ' : 'Investigation running… ') + '(violations: ' + (c.violations.join(', ') || 'none') + ')'));
     return;
   }
   const status = c.status === 'DISPOSED'

@@ -195,7 +195,7 @@ def test_server_error_text_is_shown_as_text(page, console):
 def test_api_rejects_markup_in_identifiers_and_overlong_text(console):
     from p2p.common.models import ScoringResult, Tier1Result, Route
     sc = ScoringResult(invoice_id="INV-1", vendor_id="V-1", route=Route.INVESTIGATE, tier1=Tier1Result()).model_dump(mode="json")
-    for bad in PAYLOADS + ["", "x" * 65, " leading-space", "a b"]:
+    for bad in PAYLOADS + ["", "x" * 33, " leading-space", "a b"]:
         r = httpx.post(console.url + "/v1/cases", json={"invoice_id": bad, "vendor_id": "V-1", "amount": 1, "scoring": sc})
         assert r.status_code == 422, bad
         r = httpx.post(console.url + "/v1/cases", json={"invoice_id": "INV-1", "vendor_id": bad, "amount": 1, "scoring": sc})

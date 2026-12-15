@@ -101,13 +101,15 @@ POLICY: dict[str, list[Rule]] = {
     "gateway": [
         _r("POST", r"/v1/evaluate", "erp ops"),
         _r("GET", r"/v1/decisions/[^/]+", "erp ops", "approver auditor administrator"),
-        _r("GET", r"/v1/pending|/v1/audit/outbox", "ops", "auditor administrator"),
+        _r("GET", r"/v1/pending|/v1/audit/outbox|/v1/investigations(/[^/]+)?", "ops", "analyst investigator approver auditor administrator"),
         _r("POST", r"/v1/audit/outbox/drain", "ops", "administrator"),
+        _r("POST", r"/v1/investigations/[^/]+/requeue", "ops", "approver administrator"),
     ],
     "case": [
         _r("POST", r"/v1/cases", "gateway"),
-        _r("PUT", r"/v1/cases/[^/]+/dossier", "gateway"),
-        _r("GET", r"/|/static/console\.(js|css)|/v1/me|/v1/cases|/v1/cases/[^/]+|/v1/metrics", "ops", _READ),
+        _r("PUT", r"/v1/cases/[^/]+/dossier|/v1/cases/[^/]+/investigation", "gateway"),
+        _r("GET", r"/|/static/console\.(js|css)|/v1/me|/v1/cases|/v1/metrics", "ops", _READ),
+        _r("GET", r"/v1/cases/[^/]+", "ops gateway", _READ),  # the gateway's investigation worker checks whether an earlier attempt already attached the dossier
         _r("POST", r"/v1/cases/[^/]+/disposition", roles="investigator approver"),  # humans only; OVERRIDDEN additionally needs `approver` (checked in the handler)
         _r("POST", r"/v1/cases/[^/]+/audit/retry", roles="investigator approver administrator"),
         _r("GET", r"/v1/audit/outbox", "ops", "auditor administrator"),

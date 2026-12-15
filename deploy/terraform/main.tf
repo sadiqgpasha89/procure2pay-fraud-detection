@@ -262,7 +262,12 @@ resource "google_cloud_run_v2_service" "svc" {
       image = local.image
       args  = [each.key]
       ports { container_port = each.value.port }
-      resources { limits = { cpu = "1", memory = each.value.vertex ? "1Gi" : "512Mi" } }
+      # gateway and case run background workers (investigation queue, audit outbox): CPU must stay allocated between requests, otherwise Cloud Run throttles
+      # them to ~0 once a response has been sent and queued work only advances when the next request happens to arrive.
+      resources {
+        limits   = { cpu = "1", memory = each.value.vertex ? "1Gi" : "512Mi" }
+        cpu_idle = !contains(["gateway", "case"], each.key)
+      }
       env {
         name  = "PORT"
         value = tostring(each.value.port)

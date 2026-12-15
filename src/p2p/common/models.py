@@ -40,6 +40,7 @@ class Route(str, Enum):
 
 class CaseStatus(str, Enum):
     INVESTIGATING = "INVESTIGATING"
+    INVESTIGATION_FAILED = "INVESTIGATION_FAILED"  # the investigation job was dead-lettered; an operator can requeue it
     PENDING_REVIEW = "PENDING_REVIEW"
     AUDIT_PENDING = "AUDIT_PENDING"  # an analyst has decided, but the ledger has not yet acknowledged it: not yet a completed disposition
     DISPOSED = "DISPOSED"
@@ -264,6 +265,7 @@ class Decision(BaseModel):
     scoring: ScoringResult
     case_id: str | None = None
     dossier: CaseDossier | None = None  # populated when wait_for_investigation=true and ready
+    investigation: dict | None = None  # current Tier-3 job state for this case (PENDING | RUNNING | SUCCEEDED | DEAD, attempts, last error): replays show live status
     requires_human_signoff: bool = False
     audit_hash: str = ""
     audit_status: Literal["PENDING", "RECORDED"] = "PENDING"  # RECORDED only once the ledger has acknowledged (and we verified) the decision event
