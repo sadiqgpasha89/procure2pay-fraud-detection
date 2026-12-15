@@ -35,6 +35,34 @@ def configure_logging(service: str) -> None:
     structlog.contextvars.bind_contextvars(service=service)
 
 
+# ── browser security headers ─────────────────────────────────────────────────
+CONSOLE_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; "
+               "frame-ancestors 'none'; require-trusted-types-for 'script'")  # no inline script/style, no eval, no framing, and DOM-XSS sinks (innerHTML...) are blocked
+
+
+class SecurityHeadersMiddleware:
+    """Adds hardening headers to every response; the strict CSP goes on the documents and assets the browser executes."""
+
+    def __init__(self, app: Callable, csp_paths: tuple[str, ...] = ()):
+        self.app, self.csp_paths = app, csp_paths
+
+    async def __call__(self, scope: dict, receive: Callable, send: Callable) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "")
+
+        async def wrapped(message: dict) -> None:
+            if message["type"] == "http.response.start":
+                h = [(k, v) for k, v in message.get("headers", []) if k.lower() not in (b"content-security-policy", b"x-content-type-options", b"referrer-policy", b"cache-control")]
+                h += [(b"x-content-type-options", b"nosniff"), (b"referrer-policy", b"no-referrer"), (b"cache-control", b"no-store")]
+                if path == "/" or path.startswith(self.csp_paths):
+                    h.append((b"content-security-policy", CONSOLE_CSP.encode()))
+                message = {**message, "headers": h}
+            await send(message)
+        await self.app(scope, receive, wrapped)
+
+
 # ── metrics ──────────────────────────────────────────────────────────────────
 REQUEST_LATENCY = Histogram(
     "p2p_request_latency_seconds", "Request latency", ["service", "route"],

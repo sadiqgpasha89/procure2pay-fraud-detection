@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>P2P Fraud — Investigator Console</title>
+<link rel="stylesheet" href="/static/console.css">
+</head><body>
+<header><h1>Investigator console</h1><span id="who" class="kpi"></span><span id="k"></span></header>
+<div id="err" class="err" role="alert" hidden></div>
+<main>
+ <section class="card"><div class="bar"><b>Case queue</b>
+  <select id="f"><option value="">all</option><option>PENDING_REVIEW</option><option>INVESTIGATING</option><option>AUDIT_PENDING</option><option>DISPOSED</option></select></div>
+  <table><thead><tr><th>Case</th><th>Invoice</th><th>Amount</th><th>Risk</th><th>Status</th></tr></thead><tbody id="q"></tbody></table></section>
+ <section class="card" id="d"><span class="kpi">Select a case.</span></section>
+</main>
+<script src="/static/console.js"></script>
+</body></html>
