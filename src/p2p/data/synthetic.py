@@ -144,6 +144,14 @@ class Generator:
             self.w.caps[(vid, it)] = round(self.r.uniform(lo, hi) * 1.0, 2)
         return v
 
+    def second_approver(self, *, po_amount: float, first: str, creator: str) -> str | None:
+        """Second approver for payments at or above the dual-approval limit (POL-002). Deterministic and RNG-free so existing seeds keep their data."""
+        from p2p.common.config import get_settings
+        if po_amount < get_settings().DUAL_APPROVAL_LIMIT:
+            return None
+        pool = sorted(e.employee_id for e in self.w.employees.values() if e.role == "APPROVER" and e.employee_id not in (first, creator))
+        return pool[int(po_amount) % len(pool)] if pool else None
+
     # ── legit transaction flow ──────────────────────────────────────────────
     def make_po_chain(self, v: Vendor, when: datetime, *, price_mult: float = 1.0, target: float | None = None,
                       with_gr: bool = True, gr_ratio: float = 1.0, variance: float | None = None,
@@ -165,7 +173,8 @@ class Generator:
         approver = buyer if same_person_approves else (approver or self.emp("APPROVER"))
         cc = cost_center or f"CC-{100 + self.r.randint(0, 9) * 10}"
         po = PurchaseOrder(po_id=self.nid("PO"), vendor_id=v.vendor_id, amount=amount, issued_at=when, created_by=buyer,
-                           approved_by=approver, cost_center=cc, category=ITEMS[item][1], item_code=item, quantity=qty, unit_price=unit)
+                           approved_by=approver, cost_center=cc, category=ITEMS[item][1], item_code=item, quantity=qty, unit_price=unit,
+                           second_approved_by=self.second_approver(po_amount=amount, first=approver, creator=buyer))
         gr = None
         gr_time = when + timedelta(days=self.r.randint(2, 12))
         if with_gr:

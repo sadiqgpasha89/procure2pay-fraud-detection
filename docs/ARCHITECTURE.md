@@ -72,9 +72,26 @@ What this does *not* prove: that the model's reading of a genuine record is corr
 - **audit** has exactly one writer because a hash chain needs a total order.
 - **case** owns human state and KPIs; **gateway** owns idempotency and routing.
 
+## 4b. Tier-1 controls (non-waivable)
+
+Tier 1 is the only place a payment policy is enforced. Every rule below is mandatory: there is no flag that disables one, and Tier 2 cannot override a Tier-1 result.
+
+| Rule | Blocks when | Policy |
+|---|---|---|
+| `PO_MISSING` | the invoice has no PO reference | POL-001 |
+| `PO_INVALID` | the PO does not exist, belongs to another vendor, has a non-positive amount, a different currency, or was issued after the invoice | POL-001 |
+| `GOODS_RECEIPT_MISSING_LATE_OR_SHORT` | no goods receipt, one posted after the invoice date, or one covering less than `GR_MIN_COVERAGE` (0.95) of the invoice | POL-001 |
+| `PO_NOT_APPROVED_OR_SOD_VIOLATION` | the PO has no approver, or creator == approver | POL-002 |
+| `DUAL_APPROVAL_REQUIRED` | invoice or PO ≥ `DUAL_APPROVAL_LIMIT` ($50k) without a second approver independent of the first and of the creator | POL-002 |
+| `EXACT_DUPLICATE_INVOICE`, `BANK_MODIFIED_WITHIN_72_HOURS`, `SANCTIONS_OFAC_HIT`, `PO_CEILING_TOLERANCE_EXCEEDED`, `THRESHOLD_PROXIMITY_SPLIT_DETECTED` | fraud signals | various |
+
+Fail-closed behaviour: if a rule raises, `RuleEngine` records its name in `Tier1Result.errors`, sets `incomplete=True` and adds a message. `route_for` (shared by online scoring, training/evaluation and replay) never returns `APPROVE` for an incomplete or blocked Tier 1; an incomplete result routes to `INVESTIGATE`, and `decide_action` turns it into `HOLD_PAYMENT`. Every result carries `policy_version` (pack id plus a hash of the rules and their parameters) so a changed control is visible in the audit trail. Changing a control means a reviewed code change; `GR_MIN_COVERAGE` and `DUAL_APPROVAL_LIMIT` are the only tunable parameters.
+
+Data note: `PurchaseOrder.second_approved_by` is a new optional field. Records ingested without it will fail `DUAL_APPROVAL_REQUIRED` above the limit, which is intended. The synthetic generator fills it deterministically (no RNG draws, so seeds keep their data).
+
 ## 5. ML notes
 
-- Temporal split 65/15/20 after a 90-day history warm-up; Tier 2 is trained and scored only on invoices that pass Tier 1.
+- Temporal split 65/15/20 after a 90-day history warm-up; Tier 2 is trained and scored only on invoices that pass a complete Tier 1 (not blocked, no rule error).
 - LightGBM (`scale_pos_weight`, Platt-calibrated on the validation slice) + Isolation Forest (top-5% tail) + graph-link score, combined as a noisy-OR so independent signals only add evidence; TreeSHAP from `pred_contrib`.
 - Single-row inference was the latency bottleneck: sklearn's Isolation Forest costs ~53 ms/row (per-tree joblib overhead); `ml/fast_iforest.py` precomputes node tables and is numerically identical (tested), ~1.2 ms/row. LightGBM is pinned to one thread.
 - Drift: PSI with stored bin proportions (not re-derived from quantiles — that is wrong for tied/capped features) + Wasserstein, per feature.

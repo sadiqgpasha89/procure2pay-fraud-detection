@@ -7,7 +7,7 @@ import time
 import structlog
 
 from p2p.common.config import get_settings
-from p2p.common.models import Route, RiskClass, ScoringResult
+from p2p.common.models import RiskClass, Route, ScoringResult
 from p2p.common.ops import CircuitBreaker
 from p2p.data.repository import Warehouse, open_warehouse
 from p2p.features.builder import FeatureBuilder
@@ -16,6 +16,15 @@ from p2p.ml.scorer import Tier2Scorer
 from p2p.rules.engine import RuleEngine
 
 log = structlog.get_logger(__name__)
+
+
+def route_for(t1, t2) -> Route:
+    """The one routing decision, shared by online scoring, batch replay and training/evaluation: only a clean Tier 1 and a LOW Tier 2 may auto-approve."""
+    if t1.is_blocked:
+        return Route.BLOCK
+    if t1.incomplete or t2 is None or t2.classification is not RiskClass.LOW:
+        return Route.INVESTIGATE
+    return Route.APPROVE
 
 
 class ScoringEngine:
@@ -42,11 +51,6 @@ class ScoringEngine:
         self.breaker.call(self._external_bank_verification, tx.vendor.vendor_id, fallback=lambda *_: True)
         t1 = self.rules.evaluate(tx)
         t2 = self.scorer.score(tx.features, fallback_penalty=self.breaker.risk_penalty())
-        if t1.is_blocked:
-            route = Route.BLOCK
-        elif t2.classification is RiskClass.LOW:
-            route = Route.APPROVE
-        else:
-            route = Route.INVESTIGATE
+        route = route_for(t1, t2)
         return ScoringResult(invoice_id=invoice_id, vendor_id=tx.vendor.vendor_id, amount=tx.invoice.total_amount, po_reference=tx.invoice.po_id, route=route, tier1=t1, tier2=t2, features=tx.features,
                              total_latency_ms=round((time.perf_counter() - t0) * 1000, 3))
